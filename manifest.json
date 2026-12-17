@@ -37,6 +37,16 @@
         "https://seller-id.tokopedia.com/affiliate/*"
       ],
       "js": [
+        "src/content/json-interceptor.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://seller-id.tokopedia.com/affiliate/*"
+      ],
+      "js": [
         "src/content/overlay.js",
         "src/content/creator-scraper.js",
         "src/content/chat-sender.js"

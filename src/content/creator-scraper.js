@@ -5,6 +5,22 @@
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const randomBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
+  const interceptedCreators = [];
+  const interceptedUrls = new Set();
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window || event.origin !== window.location.origin) return;
+    const data = event.data;
+    if (!data || data.source !== 'AFFSCALER_JSON_INTERCEPTOR') return;
+    if (data.url) interceptedUrls.add(data.url);
+    if (Array.isArray(data.creators)) {
+      interceptedCreators.push(...data.creators);
+    }
+  });
+
+  // Flush any API responses captured before document_idle
+  window.postMessage({ source: 'AFFSCALER_REQUEST_INTERCEPTED' }, window.location.origin);
+
   function isLoginPage() {
     const href = window.location.href;
     if (href.includes('/account/login') || href.includes('/login')) return true;
@@ -154,65 +170,97 @@
   }
 
   async function applyFiltersToDom(selectedFilters) {
-    if (!selectedFilters || typeof selectedFilters !== 'object') return;
+    if (!selectedFilters || typeof selectedFilters !== 'object') return false;
 
     const entries = Object.entries(selectedFilters).filter(([, val]) => {
       if (Array.isArray(val)) return val.length > 0;
       return Boolean(val) && val !== 'Semua';
     });
 
-    if (entries.length === 0) return;
+    if (entries.length === 0) return false;
 
+    // Clear pre-filter JSON buffer so post-filter API results are captured cleanly
+    interceptedCreators.length = 0;
+    window.postMessage({ source: 'AFFSCALER_CLEAR_INTERCEPTED' }, window.location.origin);
+
+    let clickedAny = false;
     for (const [, value] of entries) {
       const targetLabels = Array.isArray(value) ? value : [value];
       for (const targetLabel of targetLabels) {
         const candidates = Array.from(
           document.querySelectorAll(
-            'button, [role="option"], [role="checkbox"], [role="radio"], .arco-checkbox, .arco-tag, span'
+            'button, [role="option"], [role="checkbox"], [role="radio"], .arco-checkbox, .arco-tag, .arco-select-option, label'
           )
         );
         const match = candidates.find((el) => normalizeText(el.textContent) === targetLabel);
         if (match) {
           match.click();
+          clickedAny = true;
           await sleep(250);
         }
       }
     }
 
-    await sleep(1000);
+    if (clickedAny) {
+      await sleep(1000);
+    }
+    return clickedAny;
+  }
+
+  const CREATOR_ROW_SELECTOR =
+    'table tbody tr, tr.arco-table-tr, [role="row"]:not([class*="header"]), [class*="creator-card"], [class*="creator-row"], [data-testid*="creator-item"]';
+
+  function getCreatorRowElements() {
+    return Array.from(document.querySelectorAll(CREATOR_ROW_SELECTOR)).filter((row) => {
+      if (row.closest('thead')) return false;
+      if (row.querySelector('th') && !row.querySelector('td')) return false;
+      return true;
+    });
   }
 
   function parseCreatorsFromDom() {
     const creators = [];
-    const rows = document.querySelectorAll(
-      'table tbody tr, [class*="creator-card"], [class*="creator-row"], [data-testid*="creator-item"]'
-    );
+    const rows = getCreatorRowElements();
 
     rows.forEach((row) => {
-      const text = normalizeText(row.textContent);
+      const rawText = row.innerText || row.textContent || '';
+      const text = normalizeText(rawText);
       if (!text) return;
 
       // Extract profile link & cid
       const linkEl = row.querySelector('a[href*="cid="], a[href*="/affiliate/creator/detail"]');
-      let creatorId = '';
+      let creatorId =
+        row.getAttribute('data-cid') ||
+        row.getAttribute('data-creator-id') ||
+        row.getAttribute('data-row-key') ||
+        '';
       let profileUrl = '';
       if (linkEl) {
         profileUrl = linkEl.href;
         try {
-          creatorId = new URL(linkEl.href).searchParams.get('cid') || '';
+          creatorId = new URL(linkEl.href).searchParams.get('cid') || creatorId;
         } catch {
           // Ignore
         }
       }
 
       // Extract @username
-      const handleMatch = text.match(/@([a-zA-Z0-9_.]+)/);
-      const usernameEl = row.querySelector('[class*="username"], [class*="handle"]');
-      let username = handleMatch ? handleMatch[1] : normalizeText(usernameEl?.textContent).replace(/^@/, '');
+      const handleMatch = rawText.match(/@([a-zA-Z0-9_.]+)/);
+      const usernameEl = row.querySelector(
+        '[class*="username"], [class*="handle"], [data-testid*="username"]'
+      );
+      const usernameFromEl = normalizeText(usernameEl?.textContent).replace(/^@/, '');
+      const username = handleMatch ? handleMatch[1] : usernameFromEl;
 
       // Extract display name
-      const nameEl = row.querySelector('[class*="nickname"], [class*="name"], strong, a');
-      const displayName = normalizeText(nameEl?.textContent) || username;
+      const nameEl = row.querySelector(
+        '[class*="nickname"], [class*="creator-name"], [class*="name"], strong, a'
+      );
+      const firstLine = rawText
+        .split('\n')
+        .map((line) => normalizeText(line))
+        .find((line) => line && !line.startsWith('@'));
+      const displayName = normalizeText(nameEl?.textContent) || firstLine || username;
 
       if (!username && !creatorId && !displayName) return;
 
@@ -228,14 +276,42 @@
   }
 
   function findScrollContainer() {
+    const firstRow = getCreatorRowElements()[0];
+    if (firstRow) {
+      let parent = firstRow.parentElement;
+      while (parent && parent !== document.body) {
+        const style = window.getComputedStyle(parent);
+        const overflowY = style.overflowY;
+        if (
+          (overflowY === 'auto' || overflowY === 'scroll') &&
+          parent.scrollHeight > parent.clientHeight + 20
+        ) {
+          return parent;
+        }
+        parent = parent.parentElement;
+      }
+    }
+
     const candidates = [
       document.querySelector('[class*="creator-list"]'),
       document.querySelector('.arco-table-body'),
+      document.querySelector('.arco-table-content-scroll'),
       document.querySelector('main'),
       document.scrollingElement || document.documentElement,
     ].filter(Boolean);
 
     return candidates.find((el) => el.scrollHeight > el.clientHeight) || document.documentElement;
+  }
+
+  async function waitForCreatorList(timeoutMs = 10000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (isLoginPage() || detectRateLimitOrCaptcha()) return;
+      if (interceptedCreators.length > 0 || getCreatorRowElements().length > 0) return;
+      const emptyEl = document.querySelector('.arco-empty, [class*="empty-state"], [class*="no-data"]');
+      if (emptyEl && emptyEl.offsetParent !== null) return;
+      await sleep(500);
+    }
   }
 
   async function scrapeCreatorsWithAutoScroll(selectedFilters, maxLimit) {
@@ -248,7 +324,12 @@
       return { success: false, rateLimited: true, error: blockedReason };
     }
 
-    await applyFiltersToDom(selectedFilters);
+    window.postMessage({ source: 'AFFSCALER_REQUEST_INTERCEPTED' }, window.location.origin);
+    await waitForCreatorList(10000);
+    const filtersApplied = await applyFiltersToDom(selectedFilters);
+    if (filtersApplied) {
+      await waitForCreatorList(6000);
+    }
 
     const seen = new Set();
     const collected = [];
@@ -265,11 +346,19 @@
         return { success: false, rateLimited: true, error: loopBlock, creators: collected };
       }
 
-      const batch = parseCreatorsFromDom();
+      // Prefer JSON-intercepted creators (richer & exact username/creator_id), fallback to DOM
+      const jsonBatch = interceptedCreators.splice(0, interceptedCreators.length);
+      const batch = jsonBatch.length > 0 ? jsonBatch : parseCreatorsFromDom();
       let addedInPass = 0;
 
       for (const c of batch) {
-        const key = c.username ? `u:${c.username.toLowerCase()}` : c.creator_id ? `c:${c.creator_id}` : '';
+        const key = c.username
+          ? `u:${c.username.toLowerCase()}`
+          : c.creator_id
+          ? `c:${c.creator_id}`
+          : c.display_name
+          ? `n:${c.display_name.toLowerCase()}`
+          : '';
         if (!key || seen.has(key)) continue;
         seen.add(key);
         collected.push(c);
@@ -277,10 +366,14 @@
         if (collected.length >= maxLimit) break;
       }
 
-      chrome.runtime.sendMessage({
-        type: 'SCRAPE_PROGRESS',
-        payload: { count: collected.length },
-      });
+      try {
+        await chrome.runtime.sendMessage({
+          type: 'SCRAPE_PROGRESS',
+          payload: { count: collected.length },
+        });
+      } catch {
+        // Ignore transient messaging errors
+      }
 
       if (collected.length >= maxLimit) break;
 
@@ -297,9 +390,15 @@
       await sleep(randomBetween(1100, 2200));
     }
 
+    const debugInfo =
+      collected.length === 0
+        ? `URL: ${window.location.pathname}, baris terdeteksi: ${getCreatorRowElements().length}`
+        : undefined;
+
     return {
       success: true,
       creators: collected.slice(0, maxLimit),
+      debugInfo,
     };
   }
 

@@ -132,9 +132,13 @@ export function deduplicateCreators(creators, maxLimit = Infinity) {
   const unique = [];
 
   for (const c of creators) {
+    const cleanUsername = (c.username || '').replace(/^@/, '').trim().toLowerCase();
+    const cleanId = String(c.creator_id || '').trim();
+    const cleanName = (c.display_name || '').trim().toLowerCase();
     const key =
-      (c.username ? `u:${c.username.replace(/^@/, '').toLowerCase()}` : '') ||
-      (c.creator_id ? `c:${c.creator_id}` : '');
+      (cleanUsername ? `u:${cleanUsername}` : '') ||
+      (cleanId ? `c:${cleanId}` : '') ||
+      (cleanName ? `n:${cleanName}` : '');
     if (!key || seen.has(key)) continue;
     seen.add(key);
     unique.push(c);

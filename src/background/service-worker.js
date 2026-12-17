@@ -28,6 +28,13 @@ let isLoopRunning = false;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const randomBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
+function buildCreatorFindUrl(shopId, shopRegion = 'ID') {
+  const url = new URL(CREATOR_FIND_URL);
+  if (shopId) url.searchParams.set('shop_id', shopId);
+  if (shopRegion) url.searchParams.set('shop_region', shopRegion);
+  return url.toString();
+}
+
 function buildChatImUrl(shopId, shopRegion = 'ID') {
   const url = new URL(CHAT_IM_URL);
   if (shopId) url.searchParams.set('shop_id', shopId);
@@ -63,11 +70,28 @@ async function waitForTabLoad(tabId, timeoutMs = 25000) {
   throw new Error('Timeout menunggu halaman dimuat.');
 }
 
-async function sendMessageToTab(tabId, message, retries = 3) {
+async function sendMessageToTab(tabId, message, retries = 3, fallbackFiles = null) {
   for (let i = 0; i < retries; i++) {
     try {
       return await chrome.tabs.sendMessage(tabId, message);
     } catch (err) {
+      const msg = err?.message || '';
+      if (
+        fallbackFiles &&
+        i === 0 &&
+        (msg.includes('Receiving end does not exist') || msg.includes('Could not establish connection'))
+      ) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: fallbackFiles,
+          });
+          await sleep(400);
+          continue;
+        } catch {
+          // Fall through to normal retry
+        }
+      }
       if (i === retries - 1) throw err;
       await sleep(700);
     }
@@ -310,16 +334,18 @@ async function runSendingLoop() {
     let state = await getCampaignState();
     const settings = await getSettings();
 
-    if (!state.workerTabId) {
-      throw new Error('Tab kerja tidak ditemukan.');
-    }
-
     const imUrl = buildChatImUrl(state.shopId, state.shopRegion);
     state.phase = 'Tahap B: Mengirim Pesan Chat IM';
     state.activity = 'Membuka halaman Chat IM Seller Center...';
+
+    if (!(await isTabAlive(state.workerTabId))) {
+      const tab = await chrome.tabs.create({ url: imUrl, active: false });
+      state.workerTabId = tab.id;
+    } else {
+      await chrome.tabs.update(state.workerTabId, { url: imUrl, active: false });
+    }
     await saveCampaignState(state);
 
-    await chrome.tabs.update(state.workerTabId, { url: imUrl, active: false });
     await waitForTabLoad(state.workerTabId);
     await sleep(1500);
     await updateWorkerOverlay(state.workerTabId, state);
@@ -523,13 +549,27 @@ async function runSendingLoop() {
   }
 }
 
+async function isTabAlive(tabId) {
+  if (!tabId) return false;
+  try {
+    await chrome.tabs.get(tabId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function scrapePreview(payload) {
   const current = await getCampaignState();
   if (
     current.status === CAMPAIGN_STATUS.SCRAPING ||
     current.status === CAMPAIGN_STATUS.SENDING
   ) {
-    throw new Error('Kampanye lain sedang berjalan.');
+    const alive = await isTabAlive(current.workerTabId);
+    if (alive) {
+      throw new Error('Kampanye lain sedang berjalan.');
+    }
+    await finishCampaign(CAMPAIGN_STATUS.ABORTED, 'Sesi scraping sebelumnya terhenti karena tab ditutup.');
   }
 
   const session = await checkSellerSession();
@@ -559,8 +599,9 @@ async function scrapePreview(payload) {
   await chrome.action.setBadgeText({ text: 'SCAN' });
   await chrome.action.setBadgeBackgroundColor({ color: '#0066ff' });
 
+  const creatorFindUrl = buildCreatorFindUrl(session.shopId, session.shopRegion || 'ID');
   const workerTab = await chrome.tabs.create({
-    url: CREATOR_FIND_URL,
+    url: creatorFindUrl,
     active: false,
   });
 
@@ -582,66 +623,98 @@ async function scrapePreview(payload) {
 
   await saveCampaignState(state);
 
-  await waitForTabLoad(workerTab.id);
-  await sleep(1500);
-  await updateWorkerOverlay(workerTab.id, state);
+  try {
+    await waitForTabLoad(workerTab.id);
+    await sleep(1500);
+    await updateWorkerOverlay(workerTab.id, state);
 
-  state.activity = 'Menerapkan filter & melakukan auto-scroll scraping...';
-  await saveCampaignState(state);
-  await updateWorkerOverlay(workerTab.id, state);
-
-  const scrapeResponse = await sendMessageToTab(workerTab.id, {
-    type: MESSAGE_TYPES.APPLY_FILTERS_AND_SCRAPE,
-    payload: {
-      selectedFilters,
-      maxLimit,
-    },
-  });
-
-  if (scrapeResponse?.authExpired) {
-    state.status = CAMPAIGN_STATUS.PAUSED_AUTH;
-    state.activity = 'Sesi login terputus saat scraping. Silakan login ulang.';
+    state.activity = 'Menerapkan filter & melakukan auto-scroll scraping...';
     await saveCampaignState(state);
     await updateWorkerOverlay(workerTab.id, state);
-    return state;
-  }
 
-  if (!scrapeResponse?.success) {
+    const scrapeResponse = await sendMessageToTab(
+      workerTab.id,
+      {
+        type: MESSAGE_TYPES.APPLY_FILTERS_AND_SCRAPE,
+        payload: {
+          selectedFilters,
+          maxLimit,
+        },
+      },
+      3,
+      ['src/content/overlay.js', 'src/content/creator-scraper.js']
+    );
+
+    if (scrapeResponse?.authExpired) {
+      state.status = CAMPAIGN_STATUS.PAUSED_AUTH;
+      state.activity = 'Sesi login terputus saat scraping. Silakan login ulang.';
+      await saveCampaignState(state);
+      await updateWorkerOverlay(workerTab.id, state);
+      return state;
+    }
+
+    if (!scrapeResponse?.success) {
+      await finishCampaign(
+        CAMPAIGN_STATUS.ABORTED,
+        scrapeResponse?.error || 'Gagal mengumpulkan daftar kreator.'
+      );
+      return await getCampaignState();
+    }
+
+    const uniqueCreators = deduplicateCreators(scrapeResponse.creators || [], maxLimit).map((c) => ({
+      ...c,
+      selected: true,
+    }));
+
+    if (uniqueCreators.length === 0) {
+      const detail = scrapeResponse?.debugInfo ? ` (${scrapeResponse.debugInfo})` : '';
+      const emptyState = {
+        ...createInitialCampaignState(),
+        activity: `Tidak ada kreator yang ditemukan sesuai filter.${detail}`,
+      };
+      await saveCampaignState(emptyState);
+      try {
+        await chrome.action.setBadgeText({ text: '' });
+      } catch {
+        // Ignore badge error
+      }
+      try {
+        await chrome.tabs.remove(workerTab.id);
+      } catch {
+        // Ignore tab close error
+      }
+      return emptyState;
+    }
+
+    const updatedState = await getCampaignState();
+    updatedState.status = CAMPAIGN_STATUS.REVIEWING;
+    updatedState.phase = 'Tahap 2: Pastikan Daftar Affiliator';
+    updatedState.scrapedCreators = uniqueCreators;
+    updatedState.totalTarget = uniqueCreators.length;
+    updatedState.currentIndex = 0;
+    updatedState.workerTabId = null;
+    updatedState.activity = `Berhasil! Ditemukan ${uniqueCreators.length} affiliator. Periksa daftar di popup lalu klik Kirim.`;
+    await saveCampaignState(updatedState);
+
+    await updateWorkerOverlay(workerTab.id, updatedState);
+    await sleep(1000);
+    try {
+      await chrome.tabs.remove(workerTab.id);
+    } catch {
+      // Ignore tab close error
+    }
+
+    await chrome.action.setBadgeText({ text: String(uniqueCreators.length) });
+    await chrome.action.setBadgeBackgroundColor({ color: '#059669' });
+
+    return updatedState;
+  } catch (err) {
     await finishCampaign(
       CAMPAIGN_STATUS.ABORTED,
-      scrapeResponse?.error || 'Gagal mengumpulkan daftar kreator.'
+      `Gagal tarik data affiliator: ${err?.message || 'Terjadi kesalahan tidak terduga.'}`
     );
-    return await getCampaignState();
+    throw err;
   }
-
-  const uniqueCreators = deduplicateCreators(scrapeResponse.creators || [], maxLimit).map((c) => ({
-    ...c,
-    selected: true,
-  }));
-
-  await hideWorkerOverlay(workerTab.id);
-
-  if (uniqueCreators.length === 0) {
-    await finishCampaign(
-      CAMPAIGN_STATUS.COMPLETED,
-      'Tidak ada kreator yang ditemukan sesuai filter.'
-    );
-    return await getCampaignState();
-  }
-
-  const updatedState = await getCampaignState();
-  updatedState.status = CAMPAIGN_STATUS.REVIEWING;
-  updatedState.phase = 'Tahap 2: Pastikan Daftar Affiliator';
-  updatedState.scrapedCreators = uniqueCreators;
-  updatedState.totalTarget = uniqueCreators.length;
-  updatedState.currentIndex = 0;
-  updatedState.activity = `Ditemukan ${uniqueCreators.length} affiliator. Periksa daftar di popup lalu klik Kirim.`;
-  await saveCampaignState(updatedState);
-
-  await chrome.action.setBadgeText({ text: String(uniqueCreators.length) });
-  await chrome.action.setBadgeBackgroundColor({ color: '#059669' });
-
-  return updatedState;
 }
 
 async function confirmAndSend(payload) {

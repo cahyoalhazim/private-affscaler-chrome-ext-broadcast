@@ -70,6 +70,13 @@ test('deduplicateCreators removes duplicates and respects maxLimit', () => {
     result.map((r) => r.display_name),
     ['A', 'B', 'C']
   );
+
+  const nameOnly = deduplicateCreators([
+    { username: '', creator_id: '', display_name: 'Toko Satu' },
+    { username: '', creator_id: '', display_name: 'toko satu' },
+    { username: '', creator_id: '', display_name: 'Toko Dua' },
+  ]);
+  assert.equal(nameOnly.length, 2);
 });
 
 test('formatReportCsv escapes commas and quotes properly', () => {
