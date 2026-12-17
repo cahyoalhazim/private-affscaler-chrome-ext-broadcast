@@ -41,14 +41,28 @@
     return (str || '').replace(/\s+/g, ' ').trim();
   }
 
-  async function waitForElement(selectors, timeoutMs = 8000) {
+  function isElementVisible(el) {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  async function waitForElement(selectors, timeoutMs = 8000, excludeEl = null) {
     const start = Date.now();
     const selectorList = Array.isArray(selectors) ? selectors : [selectors];
 
     while (Date.now() - start < timeoutMs) {
       for (const sel of selectorList) {
-        const el = document.querySelector(sel);
-        if (el && el.offsetParent !== null) return el;
+        const matches = document.querySelectorAll(sel);
+        for (const el of matches) {
+          if (el !== excludeEl && isElementVisible(el)) {
+            return el;
+          }
+        }
       }
       await sleep(randomBetween(220, 380));
     }
@@ -173,16 +187,26 @@
         return { success: false, reason: `Username @${searchTerm} tidak ditemukan (exact match) di Chat IM.` };
       }
 
+      exactMatch.scrollIntoView({ block: 'nearest' });
+      exactMatch.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      exactMatch.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
       exactMatch.click();
-      await sleep(randomBetween(800, 1450));
+      await sleep(randomBetween(900, 1500));
 
-      const msgInput = await waitForElement([
-        'textarea[placeholder*="pesan"]',
-        'textarea[placeholder*="message"]',
-        'textarea',
-        '[contenteditable="true"][role="textbox"]',
-        '[contenteditable="true"]',
-      ]);
+      const msgInput = await waitForElement(
+        [
+          'textarea[placeholder*="pesan" i]',
+          'textarea[placeholder*="message" i]',
+          '[contenteditable="true"][data-placeholder*="pesan" i]',
+          '[contenteditable="true"][placeholder*="pesan" i]',
+          '[contenteditable="true"][role="textbox"]',
+          '[role="textbox"][contenteditable="true"]',
+          '[contenteditable="true"]',
+          'textarea',
+        ],
+        9000,
+        searchInput
+      );
 
       if (!msgInput) {
         if (attempt < maxRetries) {
@@ -195,13 +219,14 @@
       await typeHumanized(msgInput, messageText);
       await sleep(randomBetween(450, 950));
 
-      const sendBtn = Array.from(document.querySelectorAll('button')).find((btn) => {
+      const sendBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((btn) => {
+        if (!isElementVisible(btn)) return false;
         const txt = normalizeText(btn.textContent).toLowerCase();
         const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
         return txt === 'kirim' || txt === 'send' || aria.includes('send') || aria.includes('kirim');
       });
 
-      if (sendBtn && !sendBtn.disabled) {
+      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
         sendBtn.click();
       } else {
         msgInput.dispatchEvent(
@@ -222,6 +247,54 @@
     return { success: false, reason: 'Gagal mengirim setelah beberapa percobaan.' };
   }
 
+  async function findProfileChatButton(timeoutMs = 7000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const buttons = Array.from(document.querySelectorAll('button, a, [role="button"]')).filter(
+        isElementVisible
+      );
+
+      // 1. Direct text / aria-label / title match
+      const byLabel = buttons.find((el) => {
+        const txt = normalizeText(el.textContent).toLowerCase();
+        const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+        const title = (el.getAttribute('title') || '').toLowerCase();
+        return (
+          txt.includes('chat') ||
+          txt.includes('kirim pesan') ||
+          txt.includes('hubungi') ||
+          aria.includes('chat') ||
+          aria.includes('message') ||
+          aria.includes('pesan') ||
+          title.includes('chat') ||
+          title.includes('pesan')
+        );
+      });
+      if (byLabel) return byLabel;
+
+      // 2. Icon-only chat button next to the "Undang" / "Invite" button on /affiliate/creator/detail
+      const inviteBtn = buttons.find((el) => {
+        const txt = normalizeText(el.textContent).toLowerCase();
+        return txt === 'undang' || txt === 'diundang' || txt === 'invite' || txt === 'invited';
+      });
+      if (inviteBtn && inviteBtn.parentElement) {
+        const siblings = Array.from(
+          inviteBtn.parentElement.querySelectorAll('button, a, [role="button"]')
+        ).filter(isElementVisible);
+        const inviteIdx = siblings.indexOf(inviteBtn);
+        if (inviteIdx !== -1) {
+          const nextIconBtn = siblings
+            .slice(inviteIdx + 1)
+            .find((el) => normalizeText(el.textContent) === '' && el.querySelector('svg'));
+          if (nextIconBtn) return nextIconBtn;
+        }
+      }
+
+      await sleep(300);
+    }
+    return null;
+  }
+
   async function sendViaCreatorProfile(creator, messageText) {
     if (isLoginPage()) {
       return { success: false, authExpired: true, reason: 'Sesi login terputus.' };
@@ -232,24 +305,30 @@
       return { success: false, rateLimited: true, reason: blockedReason };
     }
 
-    await sleep(randomBetween(900, 1600));
-    const chatBtn = Array.from(document.querySelectorAll('button, a')).find((el) => {
-      const txt = normalizeText(el.textContent).toLowerCase();
-      return txt.includes('chat') || txt.includes('kirim pesan') || txt.includes('hubungi');
-    });
-
+    const chatBtn = await findProfileChatButton(7000);
     if (!chatBtn) {
-      return { success: false, reason: 'Tombol chat tidak tersedia di profil kreator.' };
+      return { success: false, reason: 'Tombol icon chat tidak tersedia di profil kreator.' };
     }
 
+    chatBtn.scrollIntoView({ block: 'nearest' });
+    chatBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    chatBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
     chatBtn.click();
     await sleep(randomBetween(1100, 1800));
 
-    const msgInput = await waitForElement([
-      'textarea',
-      '[contenteditable="true"][role="textbox"]',
-      '[contenteditable="true"]',
-    ]);
+    const msgInput = await waitForElement(
+      [
+        'textarea[placeholder*="pesan" i]',
+        'textarea[placeholder*="message" i]',
+        '[contenteditable="true"][data-placeholder*="pesan" i]',
+        '[contenteditable="true"][placeholder*="pesan" i]',
+        '[contenteditable="true"][role="textbox"]',
+        '[role="textbox"][contenteditable="true"]',
+        '[contenteditable="true"]',
+        'textarea',
+      ],
+      8000
+    );
 
     if (!msgInput) {
       return { success: false, reason: 'Panel chat di profil kreator tidak terbuka.' };
@@ -258,12 +337,14 @@
     await typeHumanized(msgInput, messageText);
     await sleep(randomBetween(450, 950));
 
-    const sendBtn = Array.from(document.querySelectorAll('button')).find((btn) => {
+    const sendBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((btn) => {
+      if (!isElementVisible(btn)) return false;
       const txt = normalizeText(btn.textContent).toLowerCase();
-      return txt === 'kirim' || txt === 'send';
+      const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+      return txt === 'kirim' || txt === 'send' || aria.includes('send') || aria.includes('kirim');
     });
 
-    if (sendBtn && !sendBtn.disabled) {
+    if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
       sendBtn.click();
     } else {
       msgInput.dispatchEvent(

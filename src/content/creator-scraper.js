@@ -352,12 +352,14 @@
       let addedInPass = 0;
 
       for (const c of batch) {
+        const cleanName = (c.display_name || '').trim();
+        if (!c.username && (!cleanName || /^\d{10,}$/.test(cleanName))) continue;
         const key = c.username
           ? `u:${c.username.toLowerCase()}`
           : c.creator_id
           ? `c:${c.creator_id}`
-          : c.display_name
-          ? `n:${c.display_name.toLowerCase()}`
+          : cleanName
+          ? `n:${cleanName.toLowerCase()}`
           : '';
         if (!key || seen.has(key)) continue;
         seen.add(key);

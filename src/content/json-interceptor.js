@@ -24,14 +24,17 @@
   function extractCreatorFromItem(item) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
 
-    // Flatten common nested profile sub-objects if present
     const sources = [
       item,
       item.creator_info,
       item.base_info,
+      item.basic_info,
       item.profile,
       item.creator,
       item.user_info,
+      item.user,
+      item.author,
+      item.tiktok_info,
     ].filter((s) => s && typeof s === 'object' && !Array.isArray(s));
 
     const idKeys = [
@@ -48,10 +51,21 @@
       'unique_id',
       'username',
       'creator_username',
+      'creator_handle',
       'tiktok_handle',
+      'tiktok_id',
       'user_name',
+      'account_name',
     ];
-    const nameKeys = ['nickname', 'nick_name', 'display_name', 'creator_name', 'name'];
+    const nameKeys = [
+      'nickname',
+      'nick_name',
+      'display_name',
+      'creator_name',
+      'creator_nickname',
+      'author_name',
+      'name',
+    ];
     const urlKeys = ['profile_url', 'detail_url', 'url'];
 
     let creatorId = '';
@@ -66,12 +80,13 @@
       if (!profileUrl) profileUrl = pickFirst(src, urlKeys);
     }
 
-    // Require at least username or creatorId so we don't accidentally match category/filter objects
-    if (!username && !creatorId) return null;
+    // Require a searchable username or non-numeric display name (never emit raw numeric IDs like 7495041634325006813)
+    const hasValidName = Boolean(displayName) && !/^\d{10,}$/.test(displayName);
+    if (!username && !hasValidName) return null;
 
     return {
       username: username || '',
-      display_name: displayName || username || creatorId,
+      display_name: displayName || username,
       creator_id: creatorId || '',
       profile_url: profileUrl && profileUrl.startsWith('http') ? profileUrl : '',
     };
@@ -110,8 +125,24 @@
       ...keys.filter((k) => !priorityKeys.includes(k)),
     ];
 
+    const skipKeys = new Set([
+      'filters',
+      'filter_list',
+      'options',
+      'categories',
+      'products',
+      'product_list',
+      'videos',
+      'video_list',
+      'samples',
+      'sample_list',
+      'orders',
+      'tags',
+      'badges',
+    ]);
+
     for (const k of orderedKeys) {
-      if (k === 'filters' || k === 'filter_list' || k === 'options' || k === 'categories') continue;
+      if (skipKeys.has(k)) continue;
       findCreatorsInPayload(node[k], depth + 1, results);
     }
     return results;
