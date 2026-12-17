@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AffScaler - Affiliate Auto-Broadcast</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/>
+            <path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/>
+            <circle cx="12" cy="12" r="2"/>
+            <path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/>
+            <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/>
+          </svg>
+        </div>
+        <div>
+          <h1>AffScaler</h1>
+          <p class="subtitle">Seller Broadcast</p>
+        </div>
+      </div>
+      <div class="session-pill" id="sessionPill" role="status" aria-live="polite">
+        <span class="dot" id="sessionDot" aria-hidden="true"></span>
+        <span id="sessionText">Memeriksa...</span>
+      </div>
+    </header>
+
+    <div class="inline-toast hidden" id="inlineToast" role="alert" aria-live="assertive">
+      <span id="inlineToastText"></span>
+      <button type="button" class="toast-close" id="btnCloseToast" aria-label="Tutup notifikasi">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="auth-banner hidden" id="authBanner" role="region" aria-label="Peringatan Sesi Login">
+      <div class="auth-banner-text">
+        <strong>Sesi Seller Center tidak aktif</strong>
+        <span id="authBannerReason">Silakan login ke Seller Center terlebih dahulu.</span>
+      </div>
+      <div class="auth-banner-actions">
+        <button type="button" class="btn btn-sm btn-primary-pill" id="btnOpenLogin">Login</button>
+        <button type="button" class="btn btn-sm btn-soft-pill" id="btnRecheckSession">Cek Ulang</button>
+      </div>
+    </div>
+
+    <main class="content">
+      <!-- TAB: KAMPANYE -->
+      <section class="tab-panel active" role="tabpanel" id="panel-kampanye" aria-labelledby="tab-kampanye">
+        <!-- Hero Status Card (inspired by reference upload dropzone) -->
+        <div class="hero-card" id="progressCard" aria-live="polite">
+          <div class="hero-orb" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 2L11 13"/>
+              <path d="M22 2L15 22L11 13L2 9L22 2Z"/>
+            </svg>
+          </div>
+          <div class="hero-title" id="progressPhase">Siap Broadcast ke Chat IM</div>
+          <p class="hero-desc" id="progressActivity">Pilih Master Template &amp; batas kreator, lalu mulai kampanye.</p>
+          <span class="status-pill" id="progressStatusTag">IDLE</span>
+        </div>
+
+        <!-- Progress Card (inspired by reference file progress row) -->
+        <div class="progress-item-card">
+          <div class="progress-item-top">
+            <div class="progress-icon-box" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+            </div>
+            <div class="progress-meta">
+              <div class="progress-meta-title" id="statProgress">0 / 0 Kreator</div>
+              <div class="progress-meta-sub">
+                Berhasil: <strong class="text-green" id="statSent">0</strong> &middot;
+                Gagal: <strong class="text-red" id="statFailed">0</strong> &middot;
+                Kuota: <strong id="windowQuotaText">0 / 100</strong>
+              </div>
+            </div>
+          </div>
+          <div class="progress-bar-wrap" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBarWrap">
+            <div class="progress-bar-fill" id="progressBarFill"></div>
+          </div>
+        </div>
+
+        <!-- Step 2: Review List Affiliator (shown when status === REVIEWING) -->
+        <div class="card hidden" id="reviewListCard">
+          <div class="row-between mb-6">
+            <strong class="section-title" id="reviewHeaderTitle">Review Affiliator (0)</strong>
+            <div class="row-gap">
+              <button type="button" class="chip-btn" id="btnSelectAllReview">Pilih Semua</button>
+              <button type="button" class="chip-btn" id="btnDeselectAllReview">Kosongkan</button>
+            </div>
+          </div>
+          <input type="text" id="inputReviewSearch" class="input mb-8" aria-label="Cari affiliator di daftar review" placeholder="Filter @username atau nama..." />
+          <div id="reviewCreatorList" class="review-list" role="list"></div>
+        </div>
+
+        <!-- Config Card -->
+        <div class="card" id="campaignConfigCard">
+          <label class="field-label" for="selectCampaignTemplate">Master Template Broadcast</label>
+          <select id="selectCampaignTemplate" class="input"></select>
+          <div class="template-preview-mini" id="campaignTemplatePreview" aria-label="Pratinjau isi template"></div>
+
+          <div class="row-between mt-10 mb-4">
+            <label class="field-label m-0" for="inputMaxLimit">Max Limit Kreator</label>
+            <div class="preset-group" role="group" aria-label="Preset batas maksimum">
+              <button type="button" class="chip-btn" data-limit="100">100</button>
+              <button type="button" class="chip-btn" data-limit="500">500</button>
+              <button type="button" class="chip-btn" data-limit="1000">1000</button>
+            </div>
+          </div>
+          <input type="number" id="inputMaxLimit" class="input" min="1" max="5000" value="100" />
+
+          <div class="grid-2 mt-10">
+            <div>
+              <label class="field-label" for="inputMinDelay">Jeda Min (dtk)</label>
+              <input type="number" id="inputMinDelay" class="input" min="1" max="30" step="0.5" value="4.0" />
+            </div>
+            <div>
+              <label class="field-label" for="inputMaxDelay">Jeda Maks (dtk)</label>
+              <input type="number" id="inputMaxDelay" class="input" min="1" max="60" step="0.5" value="8.5" />
+            </div>
+          </div>
+
+          <div class="grid-3 mt-10">
+            <div>
+              <label class="field-label" for="inputWindowLimit">Kuota Sesi</label>
+              <input type="number" id="inputWindowLimit" class="input" min="1" max="2000" value="100" />
+            </div>
+            <div>
+              <label class="field-label" for="inputWindowCooldownHours">Cooldown (jam)</label>
+              <input type="number" id="inputWindowCooldownHours" class="input" min="0.5" max="24" step="0.5" value="2" />
+            </div>
+            <div>
+              <label class="field-label" for="inputConsecutiveFailLimit">Jeda Gagal</label>
+              <input type="number" id="inputConsecutiveFailLimit" class="input" min="1" max="50" value="5" />
+            </div>
+          </div>
+          <p class="field-error hidden" id="delayError" role="alert"></p>
+        </div>
+
+        <!-- Dual Pill Action Bar (Cancel / Upload style) -->
+        <div class="action-bar">
+          <button type="button" class="btn btn-soft-pill hidden" id="btnClearReview">Ulangi Filter</button>
+          <button type="button" class="btn btn-soft-pill hidden" id="btnStopCampaign">Batal / Stop</button>
+          <button type="button" class="btn btn-soft-pill hidden" id="btnPauseCampaign">Jeda</button>
+          <button type="button" class="btn btn-primary-pill btn-block" id="btnStartCampaign">1. Cari Affiliator</button>
+          <button type="button" class="btn btn-primary-pill hidden" id="btnConfirmSend">2. Kirim Campaign</button>
+          <button type="button" class="btn btn-primary-pill hidden" id="btnResumeCampaign">Lanjutkan</button>
+        </div>
+      </section>
+
+      <!-- TAB: FILTER -->
+      <section class="tab-panel" role="tabpanel" id="panel-filter" aria-labelledby="tab-filter" hidden>
+        <div class="row-between mb-8">
+          <div class="filter-subtabs" id="filterSubtabs" role="tablist" aria-label="Kategori Filter"></div>
+          <div class="row-gap">
+            <button type="button" class="btn btn-sm btn-soft-pill" id="btnResetFilters">Reset</button>
+            <button type="button" class="btn btn-sm btn-soft-pill" id="btnRefreshFilters">Refresh</button>
+          </div>
+        </div>
+        <div class="filter-sync-info" id="filterSyncInfo">Sumber: Default PRD</div>
+        <div id="filterGroupsContainer" class="filter-groups"></div>
+        <div class="filter-action-sticky">
+          <button type="button" class="btn btn-primary-pill btn-block" id="btnSearchFromFilter">Cek Sesi &amp; Cari List Affiliator</button>
+        </div>
+      </section>
+
+      <!-- TAB: TEMPLATE -->
+      <section class="tab-panel" role="tabpanel" id="panel-template" aria-labelledby="tab-template" hidden>
+        <div class="row-between mb-8">
+          <h2 class="section-title">Master Template</h2>
+          <button type="button" class="btn btn-sm btn-primary-pill" id="btnNewTemplate">+ Baru</button>
+        </div>
+
+        <div id="templateList" class="template-list" role="list"></div>
+
+        <div class="card mt-10" id="templateEditorCard">
+          <div class="row-between mb-6">
+            <h3 class="editor-heading" id="editorTitle">Edit Template</h3>
+            <div class="row-gap">
+              <button type="button" class="btn btn-sm btn-soft-pill" id="btnDuplicateTemplate">Duplikat</button>
+              <button type="button" class="btn btn-sm btn-danger-pill" id="btnDeleteTemplate">Hapus</button>
+            </div>
+          </div>
+          <label class="field-label" for="inputTemplateName">Nama Template</label>
+          <input type="text" id="inputTemplateName" class="input mb-8" placeholder="Mis. Penawaran Sampel Gratis" />
+
+          <div class="row-between mb-4">
+            <label class="field-label m-0" for="inputTemplateContent">Isi Pesan</label>
+            <div class="var-chips">
+              <button type="button" class="chip-btn var-chip" data-var="{{nama_kreator}}">+ {{nama_kreator}}</button>
+              <button type="button" class="chip-btn var-chip" data-var="{{username}}">+ {{username}}</button>
+            </div>
+          </div>
+          <textarea id="inputTemplateContent" class="input textarea" rows="4" placeholder="Tulis pesan broadcast..."></textarea>
+          <button type="button" class="btn btn-primary-pill btn-block mt-8" id="btnSaveTemplate">Simpan Template</button>
+        </div>
+      </section>
+
+      <!-- TAB: RIWAYAT -->
+      <section class="tab-panel" role="tabpanel" id="panel-riwayat" aria-labelledby="tab-riwayat" hidden>
+        <div class="row-between mb-8">
+          <h2 class="section-title">Riwayat Broadcast</h2>
+        </div>
+        <div id="historyList" class="history-list"></div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation Bar with Floating Center + Button (matching reference UI) -->
+    <nav class="bottom-nav" role="tablist" aria-label="Navigasi Utama">
+      <button type="button" class="bottom-tab active" role="tab" id="tab-kampanye" aria-selected="true" aria-controls="panel-kampanye" data-tab="kampanye">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          <polyline points="9 22 9 12 15 12 15 22"/>
+        </svg>
+        <span>Kampanye</span>
+      </button>
+
+      <button type="button" class="bottom-tab" role="tab" id="tab-filter" aria-selected="false" aria-controls="panel-filter" data-tab="filter">
+        <span class="tab-icon-wrap">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span class="badge-dot" id="filterCountBadge">0</span>
+        </span>
+        <span>Filter</span>
+      </button>
+
+      <button type="button" class="fab-plus" id="btnQuickNewTemplate" aria-label="Buat Master Template Baru" title="Buat Template Baru">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"/>
+          <line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+      </button>
+
+      <button type="button" class="bottom-tab" role="tab" id="tab-template" aria-selected="false" aria-controls="panel-template" data-tab="template">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+        </svg>
+        <span>Template</span>
+      </button>
+
+      <button type="button" class="bottom-tab" role="tab" id="tab-riwayat" aria-selected="false" aria-controls="panel-riwayat" data-tab="riwayat">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+          <circle cx="12" cy="7" r="4"/>
+        </svg>
+        <span>Riwayat</span>
+      </button>
+    </nav>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

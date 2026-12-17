@@ -1,0 +1,348 @@
+(function () {
+  if (window.__AFFSCALER_SCRAPER_LOADED__) return;
+  window.__AFFSCALER_SCRAPER_LOADED__ = true;
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const randomBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+
+  function isLoginPage() {
+    const href = window.location.href;
+    if (href.includes('/account/login') || href.includes('/login')) return true;
+    const loginForm = document.querySelector('input[type="password"], [data-testid="login-form"]');
+    return Boolean(loginForm);
+  }
+
+  function detectRateLimitOrCaptcha() {
+    const captchaEl = document.querySelector(
+      '[id*="captcha"], [class*="captcha"], iframe[src*="captcha"], [class*="verify-bar"], [class*="secsdk"]'
+    );
+    if (captchaEl && captchaEl.offsetParent !== null) {
+      return 'Verifikasi / CAPTCHA terdeteksi di Seller Center. Proses dijeda demi keamanan akun.';
+    }
+    const bodyText = (document.body?.innerText || '').toLowerCase();
+    const limitPhrases = [
+      'terlalu sering',
+      'too many requests',
+      'rate limit',
+      'coba lagi nanti',
+      'aktivitas tidak biasa',
+      'unusual activity',
+    ];
+    const hit = limitPhrases.find((p) => bodyText.includes(p));
+    if (hit) {
+      return `Peringatan pembatasan sistem terdeteksi ("${hit}"). Proses dijeda otomatis.`;
+    }
+    return null;
+  }
+
+  function detectSessionInfo() {
+    if (isLoginPage()) {
+      return { loggedIn: false, reason: 'Halaman login terdeteksi.' };
+    }
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const shopId = urlParams.get('shop_id') || null;
+    const shopRegion = urlParams.get('shop_region') || 'ID';
+    const shopEl = document.querySelector('[class*="shop-name"], [data-testid="shop-name"]');
+
+    return {
+      loggedIn: true,
+      shopId,
+      shopRegion,
+      shopName: shopEl ? shopEl.textContent.trim() : null,
+    };
+  }
+
+  function normalizeText(str) {
+    return (str || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function slugify(str) {
+    return normalizeText(str)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+  }
+
+  /**
+   * Dynamically extracts filter tabs, groups, and options from the "Temukan Kreator" DOM.
+   * Falls back gracefully if Seller Center UI structure varies.
+   */
+  async function extractDynamicFilters() {
+    await sleep(600);
+
+    const tabs = [];
+    const tabCandidates = Array.from(
+      document.querySelectorAll('[role="tab"], .arco-tabs-tab, .theme-arco-tabs-tab, [class*="filter-tab"]')
+    ).filter((el) => {
+      const txt = normalizeText(el.textContent);
+      return ['Kreator', 'Pengikut', 'Performa'].some((k) => txt.includes(k));
+    });
+
+    const extractGroupsFromContainer = (container) => {
+      const groups = [];
+      const groupEls = container.querySelectorAll(
+        '[class*="filter-item"], [class*="filter-group"], .arco-form-item, [data-testid*="filter"]'
+      );
+
+      groupEls.forEach((groupEl) => {
+        const labelEl = groupEl.querySelector('label, [class*="label"], [class*="title"]');
+        const label = normalizeText(labelEl?.textContent);
+        if (!label || label.length > 60) return;
+
+        const optionEls = Array.from(
+          groupEl.querySelectorAll(
+            'button, [role="option"], [role="checkbox"], [role="radio"], .arco-checkbox, .arco-radio, .arco-tag, .arco-select-option'
+          )
+        );
+        const options = Array.from(
+          new Set(
+            optionEls
+              .map((o) => normalizeText(o.textContent))
+              .filter((t) => t && t !== label && t.length < 60)
+          )
+        );
+
+        if (options.length > 0) {
+          groups.push({
+            id: slugify(label),
+            label,
+            type: groupEl.querySelector('[type="checkbox"], .arco-checkbox') ? 'multi' : 'single',
+            options,
+          });
+        }
+      });
+
+      return groups;
+    };
+
+    if (tabCandidates.length > 0) {
+      for (const tabEl of tabCandidates) {
+        const tabLabel = normalizeText(tabEl.textContent);
+        tabEl.click();
+        await sleep(350);
+
+        const panel =
+          document.querySelector('[role="tabpanel"]:not([hidden]), .arco-tabs-content-item-active') ||
+          document.body;
+        const groups = extractGroupsFromContainer(panel);
+
+        if (groups.length > 0) {
+          tabs.push({
+            id: slugify(tabLabel),
+            label: tabLabel,
+            groups,
+          });
+        }
+      }
+    }
+
+    // If live DOM didn't yield structured tabs (e.g., collapsed filter drawer), return null so caller keeps/merges default
+    if (tabs.length === 0) {
+      return {
+        syncedAt: Date.now(),
+        source: 'dom_partial',
+        tabs: null,
+      };
+    }
+
+    return {
+      syncedAt: Date.now(),
+      source: 'dom_live',
+      tabs,
+    };
+  }
+
+  async function applyFiltersToDom(selectedFilters) {
+    if (!selectedFilters || typeof selectedFilters !== 'object') return;
+
+    const entries = Object.entries(selectedFilters).filter(([, val]) => {
+      if (Array.isArray(val)) return val.length > 0;
+      return Boolean(val) && val !== 'Semua';
+    });
+
+    if (entries.length === 0) return;
+
+    for (const [, value] of entries) {
+      const targetLabels = Array.isArray(value) ? value : [value];
+      for (const targetLabel of targetLabels) {
+        const candidates = Array.from(
+          document.querySelectorAll(
+            'button, [role="option"], [role="checkbox"], [role="radio"], .arco-checkbox, .arco-tag, span'
+          )
+        );
+        const match = candidates.find((el) => normalizeText(el.textContent) === targetLabel);
+        if (match) {
+          match.click();
+          await sleep(250);
+        }
+      }
+    }
+
+    await sleep(1000);
+  }
+
+  function parseCreatorsFromDom() {
+    const creators = [];
+    const rows = document.querySelectorAll(
+      'table tbody tr, [class*="creator-card"], [class*="creator-row"], [data-testid*="creator-item"]'
+    );
+
+    rows.forEach((row) => {
+      const text = normalizeText(row.textContent);
+      if (!text) return;
+
+      // Extract profile link & cid
+      const linkEl = row.querySelector('a[href*="cid="], a[href*="/affiliate/creator/detail"]');
+      let creatorId = '';
+      let profileUrl = '';
+      if (linkEl) {
+        profileUrl = linkEl.href;
+        try {
+          creatorId = new URL(linkEl.href).searchParams.get('cid') || '';
+        } catch {
+          // Ignore
+        }
+      }
+
+      // Extract @username
+      const handleMatch = text.match(/@([a-zA-Z0-9_.]+)/);
+      const usernameEl = row.querySelector('[class*="username"], [class*="handle"]');
+      let username = handleMatch ? handleMatch[1] : normalizeText(usernameEl?.textContent).replace(/^@/, '');
+
+      // Extract display name
+      const nameEl = row.querySelector('[class*="nickname"], [class*="name"], strong, a');
+      const displayName = normalizeText(nameEl?.textContent) || username;
+
+      if (!username && !creatorId && !displayName) return;
+
+      creators.push({
+        username: username || '',
+        display_name: displayName || username || '',
+        creator_id: creatorId,
+        profile_url: profileUrl,
+      });
+    });
+
+    return creators;
+  }
+
+  function findScrollContainer() {
+    const candidates = [
+      document.querySelector('[class*="creator-list"]'),
+      document.querySelector('.arco-table-body'),
+      document.querySelector('main'),
+      document.scrollingElement || document.documentElement,
+    ].filter(Boolean);
+
+    return candidates.find((el) => el.scrollHeight > el.clientHeight) || document.documentElement;
+  }
+
+  async function scrapeCreatorsWithAutoScroll(selectedFilters, maxLimit) {
+    if (isLoginPage()) {
+      return { success: false, authExpired: true, error: 'Sesi login terputus.' };
+    }
+
+    const blockedReason = detectRateLimitOrCaptcha();
+    if (blockedReason) {
+      return { success: false, rateLimited: true, error: blockedReason };
+    }
+
+    await applyFiltersToDom(selectedFilters);
+
+    const seen = new Set();
+    const collected = [];
+    let staleScrolls = 0;
+    const maxStaleScrolls = 5;
+
+    while (collected.length < maxLimit && staleScrolls < maxStaleScrolls) {
+      if (isLoginPage()) {
+        return { success: false, authExpired: true, creators: collected };
+      }
+
+      const loopBlock = detectRateLimitOrCaptcha();
+      if (loopBlock) {
+        return { success: false, rateLimited: true, error: loopBlock, creators: collected };
+      }
+
+      const batch = parseCreatorsFromDom();
+      let addedInPass = 0;
+
+      for (const c of batch) {
+        const key = c.username ? `u:${c.username.toLowerCase()}` : c.creator_id ? `c:${c.creator_id}` : '';
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        collected.push(c);
+        addedInPass += 1;
+        if (collected.length >= maxLimit) break;
+      }
+
+      chrome.runtime.sendMessage({
+        type: 'SCRAPE_PROGRESS',
+        payload: { count: collected.length },
+      });
+
+      if (collected.length >= maxLimit) break;
+
+      if (addedInPass === 0) {
+        staleScrolls += 1;
+      } else {
+        staleScrolls = 0;
+      }
+
+      const scroller = findScrollContainer();
+      const scrollStep = randomBetween(540, 920);
+      scroller.scrollBy({ top: scrollStep, behavior: 'smooth' });
+      window.scrollBy({ top: scrollStep, behavior: 'smooth' });
+      await sleep(randomBetween(1100, 2200));
+    }
+
+    return {
+      success: true,
+      creators: collected.slice(0, maxLimit),
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    const { type, payload } = message || {};
+
+    if (type === 'CHECK_PAGE_SESSION') {
+      sendResponse(detectSessionInfo());
+      return false;
+    }
+
+    if (type === 'EXTRACT_FILTERS') {
+      (async () => {
+        try {
+          const result = await extractDynamicFilters();
+          if (!result.tabs) {
+            sendResponse({
+              success: false,
+              error: 'Struktur filter belum termuat di halaman. Pastikan halaman Temukan Kreator terbuka penuh.',
+            });
+          } else {
+            sendResponse({ success: true, schema: result });
+          }
+        } catch (err) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
+    }
+
+    if (type === 'APPLY_FILTERS_AND_SCRAPE') {
+      (async () => {
+        try {
+          const res = await scrapeCreatorsWithAutoScroll(
+            payload?.selectedFilters || {},
+            payload?.maxLimit || 100
+          );
+          sendResponse(res);
+        } catch (err) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
+      return true;
+    }
+  });
+})();

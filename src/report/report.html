@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Laporan Broadcast Affiliate - AffScaler</title>
+  <link rel="stylesheet" href="report.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <div>
+        <span class="pill">RINGKASAN KAMPANYE BROADCAST</span>
+        <h1 id="reportTitle">Laporan Hasil Broadcast</h1>
+        <p class="meta-line" id="reportMeta">Memuat data laporan...</p>
+      </div>
+      <div class="header-actions">
+        <button class="btn btn-primary" id="btnDownloadCsv">Unduh Log CSV</button>
+      </div>
+    </header>
+
+    <section class="summary-grid">
+      <div class="summary-card">
+        <span class="label">Waktu Mulai</span>
+        <strong id="valStartTime">-</strong>
+      </div>
+      <div class="summary-card">
+        <span class="label">Waktu Selesai</span>
+        <strong id="valEndTime">-</strong>
+      </div>
+      <div class="summary-card">
+        <span class="label">Total Durasi</span>
+        <strong id="valDuration">-</strong>
+      </div>
+      <div class="summary-card">
+        <span class="label">Total Target</span>
+        <strong id="valTotalTarget">0</strong>
+      </div>
+      <div class="summary-card success">
+        <span class="label">Berhasil Terkirim</span>
+        <strong id="valSentCount">0</strong>
+      </div>
+      <div class="summary-card danger">
+        <span class="label">Gagal Terkirim</span>
+        <strong id="valFailedCount">0</strong>
+      </div>
+    </section>
+
+    <section class="table-card">
+      <div class="table-toolbar">
+        <input type="text" id="searchInput" class="search-input" aria-label="Cari username atau nama kreator" placeholder="Cari @username atau nama kreator..." />
+        <div class="filter-pills" role="group" aria-label="Filter status pengiriman">
+          <button type="button" class="filter-btn active" data-filter="all" aria-pressed="true">Semua</button>
+          <button type="button" class="filter-btn" data-filter="success" aria-pressed="false">Berhasil</button>
+          <button type="button" class="filter-btn" data-filter="failed" aria-pressed="false">Gagal</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Username</th>
+              <th>Nama Kreator</th>
+              <th>Status</th>
+              <th>Keterangan / Alasan</th>
+              <th>Waktu</th>
+            </tr>
+          </thead>
+          <tbody id="reportTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="report.js"></script>
+</body>
+</html>
