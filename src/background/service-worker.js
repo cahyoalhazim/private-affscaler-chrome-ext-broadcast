@@ -35,8 +35,21 @@ function buildCreatorFindUrl(shopId, shopRegion = 'ID') {
   return url.toString();
 }
 
-function buildChatImUrl(shopId, shopRegion = 'ID') {
+function resolveCreatorId(creator) {
+  if (creator?.creator_id) return String(creator.creator_id).trim();
+  if (creator?.profile_url) {
+    try {
+      return new URL(creator.profile_url).searchParams.get('cid') || '';
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function buildChatImUrl(shopId, shopRegion = 'ID', creatorId = '') {
   const url = new URL(CHAT_IM_URL);
+  if (creatorId) url.searchParams.set('creator_id', creatorId);
   if (shopId) url.searchParams.set('shop_id', shopId);
   if (shopRegion) url.searchParams.set('shop_region', shopRegion);
   return url.toString();
@@ -330,24 +343,42 @@ async function runSendingLoop() {
   if (isLoopRunning) return;
   isLoopRunning = true;
 
+  // Keep MV3 service worker alive while sending loop runs across background tab timers
+  const keepAliveTimer = setInterval(() => {
+    chrome.runtime.getPlatformInfo().catch(() => {});
+  }, 10000);
+
   try {
     let state = await getCampaignState();
     const settings = await getSettings();
 
     const imUrl = buildChatImUrl(state.shopId, state.shopRegion);
+    const firstCreatorId = resolveCreatorId(state.scrapedCreators[state.currentIndex]);
+    const initialUrl = firstCreatorId
+      ? buildChatImUrl(state.shopId, state.shopRegion, firstCreatorId)
+      : imUrl;
+
     state.phase = 'Tahap B: Mengirim Pesan Chat IM';
-    state.activity = 'Membuka halaman Chat IM Seller Center...';
+    state.activity = firstCreatorId
+      ? 'Membuka Chat IM langsung ke kreator...'
+      : 'Membuka halaman Chat IM Seller Center...';
 
     if (!(await isTabAlive(state.workerTabId))) {
-      const tab = await chrome.tabs.create({ url: imUrl, active: false });
+      const tab = await chrome.tabs.create({ url: initialUrl, active: false });
       state.workerTabId = tab.id;
-    } else {
+      await saveCampaignState(state);
+      await waitForTabLoad(state.workerTabId);
+      await sleep(1500);
+    } else if (!firstCreatorId) {
       await chrome.tabs.update(state.workerTabId, { url: imUrl, active: false });
+      await saveCampaignState(state);
+      await waitForTabLoad(state.workerTabId);
+      await sleep(1500);
+    } else {
+      await saveCampaignState(state);
+      await waitForTabLoad(state.workerTabId);
+      await sleep(1200);
     }
-    await saveCampaignState(state);
-
-    await waitForTabLoad(state.workerTabId);
-    await sleep(1500);
     await updateWorkerOverlay(state.workerTabId, state);
 
     let consecutiveFailures = 0;
@@ -388,24 +419,49 @@ async function runSendingLoop() {
 
       const creator = state.scrapedCreators[state.currentIndex];
       const displayLabel = creator.username ? `@${creator.username.replace(/^@/, '')}` : creator.display_name;
+      const resolvedCreatorId = resolveCreatorId(creator);
+      const hasCreatorId = Boolean(resolvedCreatorId);
 
       state.currentCreator = displayLabel;
-      state.activity = `Mencari ${displayLabel} di Chat IM...`;
+      state.activity = hasCreatorId
+        ? `Membuka Chat IM langsung untuk ${displayLabel}...`
+        : `Mencari ${displayLabel} di Chat IM...`;
       await saveCampaignState(state);
       await updateWorkerOverlay(state.workerTabId, state);
+
+      if (hasCreatorId) {
+        const directImUrl = buildChatImUrl(state.shopId, state.shopRegion, resolvedCreatorId);
+        const currentTab = await chrome.tabs.get(state.workerTabId).catch(() => null);
+        if (!currentTab || currentTab.url !== directImUrl) {
+          await chrome.tabs.update(state.workerTabId, { url: directImUrl, active: false });
+          await waitForTabLoad(state.workerTabId);
+          await sleep(randomBetween(1200, 2000));
+          await updateWorkerOverlay(state.workerTabId, state);
+        } else if (currentTab.status !== 'complete') {
+          await waitForTabLoad(state.workerTabId);
+          await sleep(1200);
+          await updateWorkerOverlay(state.workerTabId, state);
+        }
+      }
 
       const renderedMessage = renderTemplate(state.templateContent, creator);
 
       let sendResult = null;
       try {
-        sendResult = await sendMessageToTab(state.workerTabId, {
-          type: MESSAGE_TYPES.SEND_IM_MESSAGE,
-          payload: {
-            creator,
-            message: renderedMessage,
-            maxRetries: settings.maxRetries ?? 2,
+        sendResult = await sendMessageToTab(
+          state.workerTabId,
+          {
+            type: MESSAGE_TYPES.SEND_IM_MESSAGE,
+            payload: {
+              creator,
+              message: renderedMessage,
+              maxRetries: settings.maxRetries ?? 2,
+              directByCreatorId: hasCreatorId,
+            },
           },
-        });
+          3,
+          ['src/content/overlay.js', 'src/content/chat-sender.js']
+        );
       } catch (err) {
         sendResult = { success: false, reason: err.message };
       }
@@ -442,8 +498,13 @@ async function runSendingLoop() {
         return;
       }
 
-      // Fallback via Creator Profile page if IM search didn't find the creator
-      if (!sendResult?.success && settings.useProfileFallback && (creator.creator_id || creator.profile_url)) {
+      // Fallback via Creator Profile page ONLY if we didn't already open direct IM by creator_id
+      if (
+        !sendResult?.success &&
+        !hasCreatorId &&
+        settings.useProfileFallback &&
+        creator.profile_url
+      ) {
         state.activity = `Fallback ke profil ${displayLabel}...`;
         await saveCampaignState(state);
         await updateWorkerOverlay(state.workerTabId, state);
@@ -545,6 +606,7 @@ async function runSendingLoop() {
     console.error('Error in sending loop:', err);
     await finishCampaign(CAMPAIGN_STATUS.ABORTED, `Terhenti karena error: ${err.message}`);
   } finally {
+    clearInterval(keepAliveTimer);
     isLoopRunning = false;
   }
 }
@@ -769,7 +831,9 @@ async function confirmAndSend(payload) {
     }
   }
   if (!hasWorkerTab) {
-    const tab = await chrome.tabs.create({ url: CHAT_IM_URL, active: false });
+    const firstId = resolveCreatorId(approvedCreators[0]);
+    const startUrl = buildChatImUrl(state.shopId, state.shopRegion, firstId);
+    const tab = await chrome.tabs.create({ url: startUrl, active: false });
     state.workerTabId = tab.id;
   }
 
@@ -790,6 +854,30 @@ async function confirmAndSend(payload) {
 
   runSendingLoop();
   return state;
+}
+
+async function resetAllCampaignData() {
+  isLoopRunning = false;
+  const current = await getCampaignState();
+  if (current.workerTabId && (await isTabAlive(current.workerTabId))) {
+    try {
+      await chrome.tabs.remove(current.workerTabId);
+    } catch {
+      // Ignore tab close error
+    }
+  }
+
+  const freshState = createInitialCampaignState();
+  await saveCampaignState(freshState);
+  await chrome.storage.local.remove(['affscaler_window_quota', 'affscaler_reports']);
+
+  try {
+    await chrome.action.setBadgeText({ text: '' });
+  } catch {
+    // Ignore badge error
+  }
+
+  return freshState;
 }
 
 async function clearPreview() {
@@ -861,6 +949,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case MESSAGE_TYPES.CLEAR_PREVIEW: {
         const state = await clearPreview();
+        sendResponse({ success: true, state });
+        break;
+      }
+
+      case MESSAGE_TYPES.RESET_DATA: {
+        const state = await resetAllCampaignData();
         sendResponse({ success: true, state });
         break;
       }

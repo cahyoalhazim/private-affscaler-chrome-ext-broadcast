@@ -10,29 +10,39 @@
     return href.includes('/account/login') || href.includes('/login');
   }
 
+  function captureVisibleToastText() {
+    const toastEls = Array.from(
+      document.querySelectorAll(
+        '.arco-message, [class*="pulse-message"], [class*="byte-message"], [class*="core-message"], [role="alert"], [class*="toast"], [class*="message-notice"]'
+      )
+    ).filter(isElementVisible);
+    return normalizeText(toastEls.map((e) => e.textContent || '').join(' '));
+  }
+
   function detectRateLimitOrCaptcha() {
     const captchaEl = document.querySelector(
       '[id*="captcha"], [class*="captcha"], iframe[src*="captcha"], [class*="verify-bar"], [class*="secsdk"]'
     );
-    if (captchaEl && captchaEl.offsetParent !== null) {
+    if (captchaEl && isElementVisible(captchaEl)) {
       return 'Verifikasi / CAPTCHA terdeteksi. Proses dijeda agar pengguna dapat menyelesaikannya secara manual.';
     }
-    const toastEls = Array.from(
-      document.querySelectorAll('.arco-message, [role="alert"], [class*="toast"], [class*="notice"]')
-    );
-    const toastText = toastEls.map((e) => e.textContent || '').join(' ').toLowerCase();
+    const toastText = captureVisibleToastText().toLowerCase();
     const limitPhrases = [
       'terlalu sering',
       'too many',
       'rate limit',
       'batasan harian',
+      'batas harian',
+      'batas pengiriman',
       'limit reached',
       'coba lagi nanti',
       'tidak dapat mengirim',
+      'hingga 5 pesan',
+      '30 hari',
     ];
     const hit = limitPhrases.find((p) => toastText.includes(p));
     if (hit) {
-      return `Pembatasan pengiriman terdeteksi ("${hit}"). Kampanye dijeda otomatis.`;
+      return `Pembatasan pengiriman terdeteksi ("${captureVisibleToastText()}").`;
     }
     return null;
   }
@@ -86,26 +96,33 @@
       el.value = value;
     }
 
-    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        cancelable: true,
+        inputType: value ? 'insertText' : 'deleteContentBackward',
+        data: value || null,
+      })
+    );
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
   /**
-   * Simulates human-like typing cadence in small natural bursts (1-3 chars) with jittered delays.
+   * Types message in 2-4 natural bursts so Chrome background-tab timer throttling (1s/timer)
+   * never stalls a single message past the 30s MV3 service-worker idle timeout.
    */
   async function typeHumanized(el, text) {
     el.focus();
     setNativeInputValue(el, '');
-    await sleep(randomBetween(120, 260));
+    await sleep(randomBetween(80, 160));
 
-    let current = '';
-    let i = 0;
-    while (i < text.length) {
-      const chunkLen = text.length > 40 ? randomBetween(2, 5) : 1;
-      current += text.slice(i, i + chunkLen);
-      i += chunkLen;
-      setNativeInputValue(el, current);
-      await sleep(randomBetween(22, 68));
+    if (!text) return;
+    const bursts = Math.min(3, Math.max(1, Math.ceil(text.length / 220)));
+    const step = Math.ceil(text.length / bursts);
+    for (let b = 1; b <= bursts; b++) {
+      const slice = text.slice(0, Math.min(text.length, b * step));
+      setNativeInputValue(el, slice);
+      await sleep(randomBetween(90, 180));
     }
   }
 
@@ -124,6 +141,163 @@
       return true;
     }
     return false;
+  }
+
+  function findComposerSendButton(msgInput) {
+    const primaryInSdk = document.querySelector('#im_sdk_chat_input button.core-btn-primary');
+    if (primaryInSdk && isElementVisible(primaryInSdk)) {
+      return primaryInSdk;
+    }
+
+    const scope =
+      msgInput?.closest('#im_sdk_chat_input, [class*="inputWrapper"], [class*="chatRoom"]') ||
+      document;
+    const scopedButtons = Array.from(scope.querySelectorAll('button, [role="button"]'));
+    const allButtons =
+      scope === document
+        ? scopedButtons
+        : [...scopedButtons, ...Array.from(document.querySelectorAll('button, [role="button"]'))];
+
+    return allButtons.find((btn) => {
+      if (!isElementVisible(btn)) return false;
+      if (btn.classList?.contains('core-btn-icon-only')) return false;
+      const txt = normalizeText(btn.textContent).toLowerCase();
+      const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+      return txt === 'kirim' || txt === 'send' || aria.includes('send') || aria.includes('kirim');
+    });
+  }
+
+  async function submitComposerMessage(msgInput) {
+    let capturedToast = '';
+    const sendBtn = findComposerSendButton(msgInput);
+    const clickButton = (btn) => {
+      btn.scrollIntoView({ block: 'nearest' });
+      btn.focus();
+      btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      btn.click();
+    };
+    const pressEnter = () => {
+      msgInput.focus();
+      const eventInit = {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 13,
+        which: 13,
+        shiftKey: false,
+        bubbles: true,
+        cancelable: true,
+      };
+      msgInput.dispatchEvent(new KeyboardEvent('keydown', eventInit));
+      msgInput.dispatchEvent(new KeyboardEvent('keypress', eventInit));
+      msgInput.dispatchEvent(new KeyboardEvent('keyup', eventInit));
+    };
+    const waitUntilCleared = async (ms) => {
+      const start = Date.now();
+      while (Date.now() - start < ms) {
+        const toastNow = captureVisibleToastText();
+        if (toastNow) capturedToast = toastNow;
+        const currentVal = msgInput.isContentEditable ? msgInput.textContent : msgInput.value;
+        if (!normalizeText(currentVal)) return true;
+        await sleep(200);
+      }
+      return false;
+    };
+
+    if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
+      clickButton(sendBtn);
+    } else {
+      pressEnter();
+    }
+
+    if (await waitUntilCleared(1200)) return { sent: true, toast: capturedToast };
+
+    // Fallback 1: Trigger click & React __reactProps$.onClick directly in MAIN world
+    window.postMessage({ source: 'AFFSCALER_MAIN_CLICK_SEND' }, window.location.origin);
+    if (await waitUntilCleared(1500)) return { sent: true, toast: capturedToast };
+
+    // Fallback 2: Enter key on textarea
+    pressEnter();
+    if (await waitUntilCleared(1000)) return { sent: true, toast: capturedToast };
+
+    const finalVal = msgInput.isContentEditable ? msgInput.textContent : msgInput.value;
+    return { sent: !normalizeText(finalVal), toast: capturedToast };
+  }
+
+  async function sendDirectInCurrentChat(messageText, maxRetries = 2) {
+    if (isLoginPage()) {
+      return { success: false, authExpired: true, reason: 'Sesi login terputus.' };
+    }
+
+    const blockedReason = detectRateLimitOrCaptcha();
+    if (blockedReason) {
+      return { success: false, rateLimited: true, reason: blockedReason };
+    }
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (isLoginPage()) {
+        return { success: false, authExpired: true, reason: 'Sesi login terputus.' };
+      }
+
+      const preLimit = detectRateLimitOrCaptcha();
+      if (preLimit) {
+        return { success: false, rateLimited: true, reason: preLimit };
+      }
+
+      const msgInput = await waitForElement(
+        [
+          '#imTextarea',
+          '#im_sdk_chat_input textarea',
+          'textarea[placeholder*="pesan" i]',
+          'textarea[placeholder*="message" i]',
+          '[contenteditable="true"][data-placeholder*="pesan" i]',
+          '[contenteditable="true"][placeholder*="pesan" i]',
+          '[contenteditable="true"][role="textbox"]',
+          '[role="textbox"][contenteditable="true"]',
+          '[contenteditable="true"]',
+          'textarea',
+        ],
+        10000
+      );
+
+      if (!msgInput) {
+        if (attempt < maxRetries) {
+          await sleep(randomBetween(900, 1500));
+          continue;
+        }
+        return { success: false, reason: 'Kolom input pesan tidak tersedia pada halaman Chat IM.' };
+      }
+
+      await typeHumanized(msgInput, messageText);
+      await sleep(randomBetween(450, 950));
+
+      const submitRes = await submitComposerMessage(msgInput);
+
+      const postLimit = detectRateLimitOrCaptcha();
+      if (postLimit) {
+        return { success: false, rateLimited: true, reason: postLimit };
+      }
+
+      if (!submitRes.sent) {
+        if (submitRes.toast) {
+          return {
+            success: false,
+            reason: `Ditolak Seller Center: "${submitRes.toast}"`,
+          };
+        }
+        if (attempt < maxRetries) {
+          await sleep(randomBetween(700, 1200));
+          continue;
+        }
+        return { success: false, reason: 'Pesan tertulis di #imTextarea namun tombol Kirim tidak merespons.' };
+      }
+
+      return { success: true, reason: 'Terkirim via Chat IM (creator_id)' };
+    }
+
+    return { success: false, reason: 'Gagal mengirim setelah beberapa percobaan.' };
   }
 
   async function sendViaChatIm(creator, messageText, maxRetries = 2) {
@@ -219,26 +393,22 @@
       await typeHumanized(msgInput, messageText);
       await sleep(randomBetween(450, 950));
 
-      const sendBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((btn) => {
-        if (!isElementVisible(btn)) return false;
-        const txt = normalizeText(btn.textContent).toLowerCase();
-        const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
-        return txt === 'kirim' || txt === 'send' || aria.includes('send') || aria.includes('kirim');
-      });
-
-      if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
-        sendBtn.click();
-      } else {
-        msgInput.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })
-        );
-      }
-
-      await sleep(randomBetween(650, 1200));
+      const submitRes = await submitComposerMessage(msgInput);
 
       const postLimit = detectRateLimitOrCaptcha();
       if (postLimit) {
         return { success: false, rateLimited: true, reason: postLimit };
+      }
+
+      if (!submitRes.sent) {
+        if (submitRes.toast) {
+          return { success: false, reason: `Ditolak Seller Center: "${submitRes.toast}"` };
+        }
+        if (attempt < maxRetries) {
+          await sleep(randomBetween(700, 1200));
+          continue;
+        }
+        return { success: false, reason: 'Tombol Kirim tidak merespons di Chat IM.' };
       }
 
       return { success: true, reason: 'Terkirim via Chat IM' };
@@ -337,22 +507,15 @@
     await typeHumanized(msgInput, messageText);
     await sleep(randomBetween(450, 950));
 
-    const sendBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((btn) => {
-      if (!isElementVisible(btn)) return false;
-      const txt = normalizeText(btn.textContent).toLowerCase();
-      const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
-      return txt === 'kirim' || txt === 'send' || aria.includes('send') || aria.includes('kirim');
-    });
-
-    if (sendBtn && !sendBtn.disabled && sendBtn.getAttribute('aria-disabled') !== 'true') {
-      sendBtn.click();
-    } else {
-      msgInput.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })
-      );
+    const submitRes = await submitComposerMessage(msgInput);
+    if (!submitRes.sent) {
+      return {
+        success: false,
+        reason: submitRes.toast
+          ? `Ditolak Seller Center: "${submitRes.toast}"`
+          : 'Tombol Kirim tidak merespons di Profil Kreator.',
+      };
     }
-
-    await sleep(randomBetween(650, 1200));
     return { success: true, reason: 'Terkirim via Profil Kreator (Fallback)' };
   }
 
@@ -362,11 +525,13 @@
     if (type === 'SEND_IM_MESSAGE') {
       (async () => {
         try {
-          const res = await sendViaChatIm(
-            payload?.creator || {},
-            payload?.message || '',
-            payload?.maxRetries ?? 2
-          );
+          const res = payload?.directByCreatorId
+            ? await sendDirectInCurrentChat(payload?.message || '', payload?.maxRetries ?? 2)
+            : await sendViaChatIm(
+                payload?.creator || {},
+                payload?.message || '',
+                payload?.maxRetries ?? 2
+              );
           sendResponse(res);
         } catch (err) {
           sendResponse({ success: false, reason: err.message });

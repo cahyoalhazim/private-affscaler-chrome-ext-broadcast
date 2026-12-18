@@ -6,7 +6,8 @@
   let isLocked = false;
 
   function blockEvent(e) {
-    if (!isLocked) return;
+    // Only block real manual user events (e.isTrusted === true); allow extension's own synthetic clicks/keys
+    if (!isLocked || !e.isTrusted) return;
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();

@@ -213,6 +213,9 @@
   function getCreatorRowElements() {
     return Array.from(document.querySelectorAll(CREATOR_ROW_SELECTOR)).filter((row) => {
       if (row.closest('thead')) return false;
+      if (row.closest('[id*="chatbot"], [class*="chatbot"], [class*="assistant"], [class*="im-"]')) {
+        return false;
+      }
       if (row.querySelector('th') && !row.querySelector('td')) return false;
       return true;
     });
@@ -228,17 +231,31 @@
       if (!text) return;
 
       // Extract profile link & cid
-      const linkEl = row.querySelector('a[href*="cid="], a[href*="/affiliate/creator/detail"]');
+      const linkEl = row.querySelector(
+        'a[href*="cid="], a[href*="creator_id="], a[href*="/affiliate/creator/detail"]'
+      );
+      const idCarrier = row.querySelector('[data-cid], [data-creator-id], [data-row-key]');
+      const checkboxVal = row.querySelector('input[type="checkbox"][value]')?.value || '';
       let creatorId =
         row.getAttribute('data-cid') ||
         row.getAttribute('data-creator-id') ||
         row.getAttribute('data-row-key') ||
+        row.getAttribute('data-uid') ||
+        row.getAttribute('data-id') ||
+        idCarrier?.getAttribute('data-cid') ||
+        idCarrier?.getAttribute('data-creator-id') ||
+        idCarrier?.getAttribute('data-row-key') ||
+        (/^\d{10,25}$/.test(checkboxVal) ? checkboxVal : '') ||
         '';
       let profileUrl = '';
       if (linkEl) {
         profileUrl = linkEl.href;
         try {
-          creatorId = new URL(linkEl.href).searchParams.get('cid') || creatorId;
+          const parsedUrl = new URL(linkEl.href);
+          creatorId =
+            parsedUrl.searchParams.get('cid') ||
+            parsedUrl.searchParams.get('creator_id') ||
+            creatorId;
         } catch {
           // Ignore
         }
@@ -353,6 +370,11 @@
 
       for (const c of batch) {
         const cleanName = (c.display_name || '').trim();
+        const combinedLower = `${c.username || ''} ${cleanName}`.toLowerCase();
+        if (combinedLower.includes('seller_chatbot') || combinedLower.startsWith('_seller_')) {
+          continue;
+        }
+        if (!c.creator_id || !/^\d{10,25}$/.test(String(c.creator_id).trim())) continue;
         if (!c.username && (!cleanName || /^\d{10,}$/.test(cleanName))) continue;
         const key = c.username
           ? `u:${c.username.toLowerCase()}`

@@ -9,7 +9,15 @@
   const buffer = [];
 
   function cleanStr(val) {
-    return typeof val === 'string' ? val.trim() : typeof val === 'number' ? String(val) : '';
+    if (typeof val === 'string') return val.trim();
+    if (typeof val === 'number') return String(val);
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      if (typeof val.value === 'string' || typeof val.value === 'number') {
+        return String(val.value).trim();
+      }
+      if (typeof val.text === 'string') return val.text.trim();
+    }
+    return '';
   }
 
   function pickFirst(obj, keys) {
@@ -27,23 +35,34 @@
     const sources = [
       item,
       item.creator_info,
+      item.creator_base_info,
       item.base_info,
       item.basic_info,
       item.profile,
+      item.creator_profile,
       item.creator,
       item.user_info,
       item.user,
       item.author,
+      item.author_info,
+      item.account_info,
+      item.partner_info,
       item.tiktok_info,
     ].filter((s) => s && typeof s === 'object' && !Array.isArray(s));
 
     const idKeys = [
       'creator_oecuid',
+      'creator_oec_id',
       'oec_uid',
+      'oec_id',
       'creator_id',
       'cid',
       'creator_uid',
+      'author_id',
+      'user_id',
       'uid',
+      'partner_id',
+      'id',
       'sec_uid',
     ];
     const usernameKeys = [
@@ -80,7 +99,26 @@
       if (!profileUrl) profileUrl = pickFirst(src, urlKeys);
     }
 
-    // Require a searchable username or non-numeric display name (never emit raw numeric IDs like 7495041634325006813)
+    if (!creatorId) {
+      for (const src of sources) {
+        for (const [k, rawVal] of Object.entries(src)) {
+          if (!/(creator.*id|oec.*id|cid|uid)/i.test(k)) continue;
+          const v = cleanStr(rawVal);
+          if (/^\d{10,25}$/.test(v)) {
+            creatorId = v;
+            break;
+          }
+        }
+        if (creatorId) break;
+      }
+    }
+
+    // Require a valid numeric creator_id (e.g. creator_oecuid) AND a searchable username/display name
+    if (!creatorId || !/^\d{10,25}$/.test(creatorId)) return null;
+    const combinedLower = `${username} ${displayName}`.toLowerCase();
+    if (combinedLower.includes('seller_chatbot') || combinedLower.startsWith('_seller_')) {
+      return null;
+    }
     const hasValidName = Boolean(displayName) && !/^\d{10,}$/.test(displayName);
     if (!username && !hasValidName) return null;
 
@@ -111,6 +149,7 @@
     }
 
     const priorityKeys = [
+      'creator_profile_list',
       'creators',
       'creator_list',
       'list',
@@ -198,6 +237,29 @@
           },
           window.location.origin
         );
+      }
+      // Allow chat-sender.js to trigger Kirim click directly in MAIN world if isolated click didn't fire React
+    } else if (data.source === 'AFFSCALER_MAIN_CLICK_SEND') {
+      const btn =
+        document.querySelector('#im_sdk_chat_input button.core-btn-primary') ||
+        Array.from(document.querySelectorAll('#im_sdk_chat_input button')).find(
+          (b) => (b.textContent || '').trim().toLowerCase() === 'kirim'
+        );
+      if (btn && !btn.disabled) {
+        btn.click();
+        // If textarea still has value synchronously after DOM click, invoke React __reactProps$.onClick
+        const ta = document.getElementById('imTextarea');
+        if (ta && ta.value && ta.value.trim().length > 0) {
+          const reactPropsKey = Object.keys(btn).find((k) => k.startsWith('__reactProps$'));
+          if (reactPropsKey && typeof btn[reactPropsKey]?.onClick === 'function') {
+            btn[reactPropsKey].onClick({
+              preventDefault() {},
+              stopPropagation() {},
+              target: btn,
+              currentTarget: btn,
+            });
+          }
+        }
       }
     } else if (data.source === CLEAR_BUFFER_SOURCE) {
       buffer.length = 0;

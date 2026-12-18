@@ -269,7 +269,7 @@ function renderReviewList() {
       <input type="checkbox" ${checked ? 'checked' : ''} />
       <div class="review-item-info">
         <div class="review-item-name">${c.display_name || c.username || 'Kreator'}</div>
-        <div class="review-item-handle">${c.username ? '@' + c.username.replace(/^@/, '') : c.creator_id || '-'}</div>
+        <div class="review-item-handle">${c.username ? '@' + c.username.replace(/^@/, '') : '-'} • ID: ${c.creator_id || '-'}</div>
       </div>
     `;
     label.querySelector('input').addEventListener('change', (e) => {
@@ -470,6 +470,23 @@ function bindEvents() {
     reviewCreators = [];
     if (res?.state) renderCampaignState(res.state);
   });
+
+  const handleResetData = async () => {
+    const res = await sendBg(MESSAGE_TYPES.RESET_DATA);
+    reviewCreators = [];
+    if (!res?.success) {
+      showToast(res?.error || 'Gagal mereset data.');
+      return;
+    }
+    if (res?.state) renderCampaignState(res.state);
+    await renderHistory();
+    const limit = Number($('inputWindowLimit').value) || 100;
+    $('windowQuotaText').textContent = `0 / ${limit}`;
+    showToast('Data kampanye, daftar affiliator & riwayat berhasil direset.', 'success');
+  };
+
+  $('btnResetCampaign').addEventListener('click', handleResetData);
+  $('btnResetAllData').addEventListener('click', handleResetData);
 
   $('btnSelectAllReview').addEventListener('click', () => {
     reviewCreators = reviewCreators.map((c) => ({ ...c, selected: true }));
