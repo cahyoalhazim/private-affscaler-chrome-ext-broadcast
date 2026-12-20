@@ -115,7 +115,7 @@
       if (!parentLabel) continue;
       item.scrollIntoView({ block: 'nearest' });
       item.click();
-      await sleep(160);
+      await sleep(50);
 
       const updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
         (m) => m.offsetParent !== null
@@ -619,7 +619,7 @@
     const seen = new Set();
     const collected = [];
     let staleScrolls = 0;
-    const maxStaleScrolls = 8;
+    const maxStaleScrolls = 10;
 
     while (collected.length < maxLimit && staleScrolls < maxStaleScrolls) {
       if (isLoginPage()) {
@@ -675,27 +675,49 @@
       if (collected.length >= maxLimit) break;
       if (lastApiHasMore === false && interceptedCreators.length === 0) break;
 
+      const isTableLoading = Boolean(
+        document.querySelector(
+          'main [class*="spin"], main [class*="loading"], .arco-spin-dot, .core-spin'
+        )
+      );
+
       if (addedInPass === 0) {
-        staleScrolls += 1;
+        if (!isTableLoading) {
+          staleScrolls += 1;
+        }
       } else {
         staleScrolls = 0;
       }
 
       const scroller = findScrollContainer();
-      const scrollStep = randomBetween(800, 1200);
+      const scrollStep = randomBetween(900, 1400);
+      const docEl = document.scrollingElement || document.documentElement;
+
       scroller.scrollBy(0, scrollStep);
+      if (docEl !== scroller) docEl.scrollBy(0, scrollStep);
       window.scrollBy(0, scrollStep);
 
       if (addedInPass === 0) {
+        // Re-trigger IntersectionObserver / scroll sentinel at the bottom of the list
+        scroller.scrollBy(0, -220);
+        if (docEl !== scroller) docEl.scrollBy(0, -220);
+        await sleep(150);
+
         const rows = getCreatorRowElements();
         const lastRow = rows[rows.length - 1];
         if (lastRow) {
           lastRow.scrollIntoView({ block: 'end' });
         }
         scroller.scrollTop = scroller.scrollHeight;
-        await sleep(randomBetween(1500, 2400));
+        if (docEl !== scroller) docEl.scrollTop = docEl.scrollHeight;
+
+        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+        window.dispatchEvent(new Event('scroll'));
+        await sleep(randomBetween(1600, 2400));
       } else {
-        await sleep(randomBetween(1000, 1800));
+        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+        window.dispatchEvent(new Event('scroll'));
+        await sleep(randomBetween(1000, 1700));
       }
     }
 
