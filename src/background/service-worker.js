@@ -393,6 +393,8 @@ async function playCompletionChime(stage = 'broadcast') {
     const selectedId =
       stage === 'crawl'
         ? settings.crawlNotificationSound || 'anime-wow'
+        : stage === 'captcha'
+        ? settings.captchaNotificationSound || 'ngakak-laugh-annoying'
         : settings.notificationSound || 'tamatlah-sudah';
     const soundObj =
       NOTIFICATION_SOUNDS.find((s) => s.id === selectedId) || NOTIFICATION_SOUNDS[0];
@@ -508,6 +510,8 @@ async function handleCaptchaOrLimit(tabId, state, reasonText) {
   } catch {
     // Ignore focus error
   }
+
+  await playCompletionChime('captcha');
 
   try {
     chrome.notifications.create(`affscaler_captcha_${Date.now()}`, {
@@ -1290,11 +1294,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const state = await getCampaignState();
         if (state.status === CAMPAIGN_STATUS.SCRAPING) {
           const count = payload?.count || 0;
-          const scrollInfo =
-            typeof payload?.maxScrollTop === 'number'
-              ? ` • ${payload.scrollerId || 'el'} ${payload.scrollTop}/${payload.maxScrollTop}${payload.hidden ? ' (bg)' : ''}`
-              : '';
-          state.activity = `Memindai daftar kreator (${count} / ${state.maxLimit})${scrollInfo}`;
+          state.activity = `Memindai daftar kreator (${count} / ${state.maxLimit})...`;
           state.totalTarget = count;
           await saveCampaignState(state);
           await updateWorkerOverlay(state.workerTabId, {

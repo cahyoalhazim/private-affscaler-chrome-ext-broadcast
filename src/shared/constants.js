@@ -72,6 +72,11 @@ export const NOTIFICATION_SOUNDS = [
   { id: 'yo-ndak-tau', label: 'Yo Ndak Tau', file: 'src/offscreen/sounds/yo-ndak-tau.mp3' },
   { id: 'saya-akan-lawan', label: 'Saya Akan Lawan', file: 'src/offscreen/sounds/saya-akan-lawan.mp3' },
   { id: 'prabowo-sorry-ye', label: 'Sorry Ye', file: 'src/offscreen/sounds/prabowo-sorry-ye.mp3' },
+  {
+    id: 'ngakak-laugh-annoying',
+    label: 'Ngakak Laugh (Alert CAPTCHA)',
+    file: 'src/offscreen/sounds/ngakak-laugh-annoying.mp3',
+  },
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -90,6 +95,7 @@ export const DEFAULT_SETTINGS = {
   skipAlreadySent: true,
   crawlNotificationSound: 'anime-wow',
   notificationSound: 'tamatlah-sudah',
+  captchaNotificationSound: 'ngakak-laugh-annoying',
 };
 
 export const DEFAULT_TEMPLATES = [
