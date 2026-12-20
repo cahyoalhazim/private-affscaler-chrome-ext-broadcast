@@ -227,54 +227,72 @@ async function syncDynamicFilters() {
   if (isFilterSyncRunning) {
     return await getFilterSchema();
   }
+  const currentCampaign = await getCampaignState();
+  if (
+    currentCampaign.status === CAMPAIGN_STATUS.SCRAPING ||
+    currentCampaign.status === CAMPAIGN_STATUS.SENDING
+  ) {
+    return await getFilterSchema();
+  }
+
   isFilterSyncRunning = true;
+  let targetTab = null;
+
   try {
     const session = await checkSellerSession();
     if (!session.loggedIn) {
       throw new Error('Silakan login ke Tokopedia / TikTok Shop Seller Center terlebih dahulu.');
     }
 
-    const tabs = await chrome.tabs.query({ url: `${SELLER_ORIGIN}/affiliate/creator*` });
-    let targetTab = tabs[0];
-    let createdTempTab = false;
+    const url = buildCreatorFindUrl(session.shopId, session.shopRegion || 'ID');
+    targetTab = await chrome.tabs.create({ url, active: false });
 
-    if (!targetTab) {
-      const url = buildCreatorFindUrl(session.shopId, session.shopRegion || 'ID');
-      targetTab = await chrome.tabs.create({ url, active: false });
-      createdTempTab = true;
-      await waitForTabLoad(targetTab.id);
-      await sleep(1500);
+    await waitForTabLoad(targetTab.id);
+    await sleep(1200);
+    await updateWorkerOverlay(targetTab.id, {
+      status: 'SYNC_FILTER',
+      phase: 'Sinkronisasi Filter Dinamis',
+      activity: 'Membaca struktur filter & sub-kategori dari Seller Center...',
+      currentIndex: 1,
+      totalTarget: 3,
+      sentCount: 0,
+      failedCount: 0,
+    });
+
+    const response = await sendMessageToTab(
+      targetTab.id,
+      { type: MESSAGE_TYPES.EXTRACT_FILTERS },
+      3,
+      ['src/content/overlay.js', 'src/content/creator-scraper.js']
+    );
+
+    if (!response || !response.success) {
+      throw new Error(response?.error || 'Gagal mengekstrak filter dari halaman Temukan Kreator.');
     }
 
-    try {
-      const response = await sendMessageToTab(
-        targetTab.id,
-        { type: MESSAGE_TYPES.EXTRACT_FILTERS },
-        3,
-        ['src/content/overlay.js', 'src/content/creator-scraper.js']
-      );
-
-      if (!response || !response.success) {
-        throw new Error(response?.error || 'Gagal mengekstrak filter dari halaman Temukan Kreator.');
-      }
-
-      await saveFilterSchema(response.schema);
-      return response.schema;
-    } finally {
-      if (createdTempTab && targetTab?.id) {
-        try {
-          await chrome.tabs.remove(targetTab.id);
-        } catch {
-          // Ignore
-        }
-      }
-    }
+    await saveFilterSchema(response.schema);
+    return response.schema;
   } finally {
+    if (targetTab?.id) {
+      try {
+        await chrome.tabs.remove(targetTab.id);
+      } catch {
+        // Ignore
+      }
+    }
     isFilterSyncRunning = false;
   }
 }
 
 async function maybeAutoSyncFilters() {
+  const currentCampaign = await getCampaignState();
+  if (
+    currentCampaign.status === CAMPAIGN_STATUS.SCRAPING ||
+    currentCampaign.status === CAMPAIGN_STATUS.SENDING
+  ) {
+    return { updated: false, schema: await getFilterSchema() };
+  }
+
   const currentSchema = await getFilterSchema();
   const ageMs = currentSchema?.syncedAt ? Date.now() - currentSchema.syncedAt : Infinity;
   if (currentSchema?.source === 'dom_live' && ageMs < FILTER_SYNC_TTL_MS) {
@@ -697,6 +715,13 @@ async function scrapePreview(payload) {
       `Kuota ${windowQuota.sent}/${settings.windowLimit} pesan (${cooldownHours} jam) tercapai. Cooldown tersisa ${waitStr}.`
     );
   }
+  // Wait if a background filter sync tab is currently closing so only 1 worker tab exists at a time
+  let syncWait = 0;
+  while (isFilterSyncRunning && syncWait < 30) {
+    await sleep(500);
+    syncWait += 1;
+  }
+
   const maxLimit = Math.max(1, Number(payload?.maxLimit || settings.maxLimit || 100));
   const selectedFilters = payload?.selectedFilters || (await getSelectedFilters());
   const filterSchema = await getFilterSchema();
@@ -760,6 +785,11 @@ async function scrapePreview(payload) {
     }
 
     if (!scrapeResponse?.success) {
+      try {
+        await chrome.tabs.remove(workerTab.id);
+      } catch {
+        // Ignore
+      }
       await finishCampaign(
         CAMPAIGN_STATUS.ABORTED,
         scrapeResponse?.error || 'Gagal mengumpulkan daftar kreator.'
@@ -818,6 +848,11 @@ async function scrapePreview(payload) {
 
     return updatedState;
   } catch (err) {
+    try {
+      await chrome.tabs.remove(workerTab.id);
+    } catch {
+      // Ignore
+    }
     await finishCampaign(
       CAMPAIGN_STATUS.ABORTED,
       `Gagal tarik data affiliator: ${err?.message || 'Terjadi kesalahan tidak terduga.'}`

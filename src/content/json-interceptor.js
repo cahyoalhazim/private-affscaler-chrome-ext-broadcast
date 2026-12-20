@@ -204,7 +204,14 @@
       const creators = findCreatorsInPayload(json);
       if (creators.length === 0) return;
 
-      const entry = { url, creators, timestamp: Date.now() };
+      const hasMore =
+        typeof json?.next_pagination?.has_more === 'boolean'
+          ? json.next_pagination.has_more
+          : typeof json?.has_more === 'boolean'
+          ? json.has_more
+          : null;
+
+      const entry = { url, creators, hasMore, timestamp: Date.now() };
       buffer.push(entry);
       if (buffer.length > 50) buffer.shift();
 
@@ -213,6 +220,7 @@
           source: MESSAGE_SOURCE,
           url,
           creators,
+          hasMore,
         },
         window.location.origin
       );
@@ -234,6 +242,7 @@
             source: MESSAGE_SOURCE,
             url: entry.url,
             creators: entry.creators,
+            hasMore: entry.hasMore ?? null,
           },
           window.location.origin
         );

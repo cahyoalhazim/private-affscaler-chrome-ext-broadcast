@@ -183,7 +183,7 @@ function getActiveFilterEntries() {
   return entries;
 }
 
-function renderFilters() {
+function updateActiveFilterHeader() {
   const entries = getActiveFilterEntries();
   $('activeFilterSummary').textContent =
     entries.length > 0
@@ -204,6 +204,10 @@ function renderFilters() {
     more.textContent = `+${entries.length - 6} lainnya`;
     chipsEl.appendChild(more);
   }
+}
+
+function renderFilters() {
+  updateActiveFilterHeader();
 
   const tabsContainer = $('filterSubTabs');
   const groupsContainer = $('filterGroupsContainer');
@@ -246,118 +250,126 @@ function renderFilters() {
       searchInput.className = 'cascader-search';
       searchInput.placeholder = 'Cari kategori atau sub-kategori...';
       searchInput.value = cascaderSearchQuery;
-      searchInput.addEventListener('input', (e) => {
-        cascaderSearchQuery = e.target.value || '';
-        renderFilters();
-      });
       box.appendChild(searchInput);
 
       const cols = document.createElement('div');
       cols.className = 'cascader-columns';
+      box.appendChild(cols);
 
-      const leftCol = document.createElement('div');
-      leftCol.className = 'cascader-col';
-      const rightCol = document.createElement('div');
-      rightCol.className = 'cascader-col';
+      const renderCascaderColumns = () => {
+        cols.innerHTML = '';
+        const leftCol = document.createElement('div');
+        leftCol.className = 'cascader-col';
+        const rightCol = document.createElement('div');
+        rightCol.className = 'cascader-col';
 
-      const q = cascaderSearchQuery.trim().toLowerCase();
-      const options = (group.options || []).map((opt) =>
-        typeof opt === 'string' ? { label: opt, children: [] } : opt
-      );
-      const filteredParents = options.filter((p) => {
-        if (!q) return true;
-        if (p.label.toLowerCase().includes(q)) return true;
-        return (p.children || []).some((ch) => ch.toLowerCase().includes(q));
-      });
-
-      if (!activeCascaderParent || !filteredParents.some((p) => p.label === activeCascaderParent)) {
-        activeCascaderParent = filteredParents[0]?.label || null;
-      }
-
-      const currentArr = Array.isArray(selectedFilters[group.id])
-        ? [...selectedFilters[group.id]]
-        : [];
-
-      filteredParents.forEach((parent) => {
-        const row = document.createElement('div');
-        row.className = `cascader-row ${parent.label === activeCascaderParent ? 'expanded' : ''}`;
-
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = currentArr.includes(parent.label);
-        cb.addEventListener('click', (e) => e.stopPropagation());
-        cb.addEventListener('change', async () => {
-          const arr = Array.isArray(selectedFilters[group.id]) ? [...selectedFilters[group.id]] : [];
-          const idx = arr.indexOf(parent.label);
-          if (cb.checked && idx < 0) arr.push(parent.label);
-          else if (!cb.checked && idx >= 0) arr.splice(idx, 1);
-          selectedFilters[group.id] = arr;
-          await saveSelectedFilters(selectedFilters);
-          renderFilters();
+        const q = cascaderSearchQuery.trim().toLowerCase();
+        const options = (group.options || []).map((opt) =>
+          typeof opt === 'string' ? { label: opt, children: [] } : opt
+        );
+        const filteredParents = options.filter((p) => {
+          if (!q) return true;
+          if (p.label.toLowerCase().includes(q)) return true;
+          return (p.children || []).some((ch) => ch.toLowerCase().includes(q));
         });
 
-        const lbl = document.createElement('span');
-        lbl.className = 'cascader-row-label';
-        lbl.textContent =
-          parent.children?.length > 0 ? `${parent.label} (${parent.children.length})` : parent.label;
-
-        row.appendChild(cb);
-        row.appendChild(lbl);
-
-        if (parent.children?.length > 0) {
-          const arrow = document.createElement('span');
-          arrow.className = 'cascader-arrow';
-          arrow.textContent = '›';
-          row.appendChild(arrow);
+        if (!activeCascaderParent || !filteredParents.some((p) => p.label === activeCascaderParent)) {
+          activeCascaderParent = filteredParents[0]?.label || null;
         }
 
-        row.addEventListener('click', () => {
-          activeCascaderParent = parent.label;
-          renderFilters();
-        });
-        leftCol.appendChild(row);
-      });
+        const currentArr = Array.isArray(selectedFilters[group.id])
+          ? [...selectedFilters[group.id]]
+          : [];
 
-      const activeParentObj = filteredParents.find((p) => p.label === activeCascaderParent);
-      const children = (activeParentObj?.children || []).filter(
-        (ch) => !q || ch.toLowerCase().includes(q) || activeParentObj.label.toLowerCase().includes(q)
-      );
-
-      if (children.length === 0) {
-        rightCol.innerHTML =
-          '<div style="padding:10px;font-size:11px;color:#828288;">Pilih kategori di kiri</div>';
-      } else {
-        children.forEach((childLabel) => {
-          const fullPath = `${activeParentObj.label} > ${childLabel}`;
-          const row = document.createElement('label');
-          row.className = 'cascader-row';
+        filteredParents.forEach((parent) => {
+          const row = document.createElement('div');
+          row.className = `cascader-row ${parent.label === activeCascaderParent ? 'expanded' : ''}`;
 
           const cb = document.createElement('input');
           cb.type = 'checkbox';
-          cb.checked = currentArr.includes(fullPath);
+          cb.checked = currentArr.includes(parent.label);
+          cb.addEventListener('click', (e) => e.stopPropagation());
           cb.addEventListener('change', async () => {
             const arr = Array.isArray(selectedFilters[group.id]) ? [...selectedFilters[group.id]] : [];
-            const idx = arr.indexOf(fullPath);
-            if (cb.checked && idx < 0) arr.push(fullPath);
+            const idx = arr.indexOf(parent.label);
+            if (cb.checked && idx < 0) arr.push(parent.label);
             else if (!cb.checked && idx >= 0) arr.splice(idx, 1);
             selectedFilters[group.id] = arr;
             await saveSelectedFilters(selectedFilters);
-            renderFilters();
+            updateActiveFilterHeader();
+            renderCascaderColumns();
           });
 
           const lbl = document.createElement('span');
           lbl.className = 'cascader-row-label';
-          lbl.textContent = childLabel;
+          lbl.textContent =
+            parent.children?.length > 0 ? `${parent.label} (${parent.children.length})` : parent.label;
 
           row.appendChild(cb);
           row.appendChild(lbl);
-          rightCol.appendChild(row);
-        });
-      }
 
-      cols.appendChild(leftCol);
-      cols.appendChild(rightCol);
-      box.appendChild(cols);
+          if (parent.children?.length > 0) {
+            const arrow = document.createElement('span');
+            arrow.className = 'cascader-arrow';
+            arrow.textContent = '›';
+            row.appendChild(arrow);
+          }
+
+          row.addEventListener('click', () => {
+            activeCascaderParent = parent.label;
+            renderCascaderColumns();
+          });
+          leftCol.appendChild(row);
+        });
+
+        const activeParentObj = filteredParents.find((p) => p.label === activeCascaderParent);
+        const children = (activeParentObj?.children || []).filter(
+          (ch) => !q || ch.toLowerCase().includes(q) || activeParentObj.label.toLowerCase().includes(q)
+        );
+
+        if (children.length === 0) {
+          rightCol.innerHTML =
+            '<div style="padding:10px;font-size:11px;color:#828288;">Pilih kategori di kiri</div>';
+        } else {
+          children.forEach((childLabel) => {
+            const fullPath = `${activeParentObj.label} > ${childLabel}`;
+            const row = document.createElement('label');
+            row.className = 'cascader-row';
+
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            cb.checked = currentArr.includes(fullPath);
+            cb.addEventListener('change', async () => {
+              const arr = Array.isArray(selectedFilters[group.id]) ? [...selectedFilters[group.id]] : [];
+              const idx = arr.indexOf(fullPath);
+              if (cb.checked && idx < 0) arr.push(fullPath);
+              else if (!cb.checked && idx >= 0) arr.splice(idx, 1);
+              selectedFilters[group.id] = arr;
+              await saveSelectedFilters(selectedFilters);
+              updateActiveFilterHeader();
+              renderCascaderColumns();
+            });
+
+            const lbl = document.createElement('span');
+            lbl.className = 'cascader-row-label';
+            lbl.textContent = childLabel;
+
+            row.appendChild(cb);
+            row.appendChild(lbl);
+            rightCol.appendChild(row);
+          });
+        }
+
+        cols.appendChild(leftCol);
+        cols.appendChild(rightCol);
+      };
+
+      searchInput.addEventListener('input', (e) => {
+        cascaderSearchQuery = e.target.value || '';
+        renderCascaderColumns();
+      });
+
+      renderCascaderColumns();
       wrap.appendChild(box);
       groupsContainer.appendChild(wrap);
       return;

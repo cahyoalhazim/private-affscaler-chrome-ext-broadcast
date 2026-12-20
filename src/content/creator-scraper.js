@@ -7,12 +7,14 @@
 
   const interceptedCreators = [];
   const interceptedUrls = new Set();
+  let lastApiHasMore = null;
 
   window.addEventListener('message', (event) => {
     if (event.source !== window || event.origin !== window.location.origin) return;
     const data = event.data;
     if (!data || data.source !== 'AFFSCALER_JSON_INTERCEPTOR') return;
     if (data.url) interceptedUrls.add(data.url);
+    if (typeof data.hasMore === 'boolean') lastApiHasMore = data.hasMore;
     if (Array.isArray(data.creators)) {
       interceptedCreators.push(...data.creators);
     }
@@ -319,6 +321,7 @@
 
     // Clear pre-filter JSON buffer so post-filter API results are captured cleanly
     interceptedCreators.length = 0;
+    lastApiHasMore = null;
     window.postMessage({ source: 'AFFSCALER_CLEAR_INTERCEPTED' }, window.location.origin);
 
     const groupTabMap = {
@@ -616,7 +619,7 @@
     const seen = new Set();
     const collected = [];
     let staleScrolls = 0;
-    const maxStaleScrolls = 5;
+    const maxStaleScrolls = 8;
 
     while (collected.length < maxLimit && staleScrolls < maxStaleScrolls) {
       if (isLoginPage()) {
@@ -628,9 +631,14 @@
         return { success: false, rateLimited: true, error: loopBlock, creators: collected };
       }
 
-      // Prefer JSON-intercepted creators (richer & exact username/creator_id), fallback to DOM
+      // Use pure AJAX JSON whenever interceptor has captured API responses; fallback to DOM only if no API seen
       const jsonBatch = interceptedCreators.splice(0, interceptedCreators.length);
-      const batch = jsonBatch.length > 0 ? jsonBatch : parseCreatorsFromDom();
+      const batch =
+        jsonBatch.length > 0
+          ? jsonBatch
+          : interceptedUrls.size > 0
+          ? []
+          : parseCreatorsFromDom();
       let addedInPass = 0;
 
       for (const c of batch) {
@@ -665,6 +673,7 @@
       }
 
       if (collected.length >= maxLimit) break;
+      if (lastApiHasMore === false && interceptedCreators.length === 0) break;
 
       if (addedInPass === 0) {
         staleScrolls += 1;
@@ -673,10 +682,21 @@
       }
 
       const scroller = findScrollContainer();
-      const scrollStep = randomBetween(540, 920);
-      scroller.scrollBy({ top: scrollStep, behavior: 'smooth' });
-      window.scrollBy({ top: scrollStep, behavior: 'smooth' });
-      await sleep(randomBetween(1100, 2200));
+      const scrollStep = randomBetween(800, 1200);
+      scroller.scrollBy(0, scrollStep);
+      window.scrollBy(0, scrollStep);
+
+      if (addedInPass === 0) {
+        const rows = getCreatorRowElements();
+        const lastRow = rows[rows.length - 1];
+        if (lastRow) {
+          lastRow.scrollIntoView({ block: 'end' });
+        }
+        scroller.scrollTop = scroller.scrollHeight;
+        await sleep(randomBetween(1500, 2400));
+      } else {
+        await sleep(randomBetween(1000, 1800));
+      }
     }
 
     const debugInfo =
