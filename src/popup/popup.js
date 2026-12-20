@@ -563,6 +563,7 @@ function setStepperVisual(activeStep) {
 
 function renderCampaignState(state) {
   const status = state.status || CAMPAIGN_STATUS.IDLE;
+  const isSyncingFilters = status === CAMPAIGN_STATUS.SYNCING_FILTERS;
   const isScraping = status === CAMPAIGN_STATUS.SCRAPING;
   const isReviewing = status === CAMPAIGN_STATUS.REVIEWING;
   const isSending = status === CAMPAIGN_STATUS.SENDING;
@@ -588,11 +589,26 @@ function renderCampaignState(state) {
 
   setStepperVisual(activeStep);
 
-  // Step 1 Crawling UI
-  $('crawlingProgressCard').classList.toggle('hidden', !isScraping);
+  // Step 1 Crawling / Filter Sync UI
+  const isBusyStep1 = isScraping || isSyncingFilters;
+  $('crawlingProgressCard').classList.toggle('hidden', !isBusyStep1);
   $('btnStopCrawling').classList.toggle('hidden', !isScraping);
   $('btnStartCampaign').classList.toggle('hidden', isScraping);
-  if (isScraping) {
+  $('btnStartCampaign').disabled = isSyncingFilters;
+  $('btnStartCampaign').textContent = isSyncingFilters
+    ? 'Menyinkronkan Filter...'
+    : '1. Mulai Crawling Affiliator';
+  $('btnSyncFilters').disabled = isBusyStep1;
+
+  const badgeEl = $('crawlingProgressCard').querySelector('.badge-pill');
+  if (isSyncingFilters) {
+    if (badgeEl) badgeEl.textContent = 'SYNC FILTER';
+    $('crawlPctText').textContent = '...';
+    $('crawlActivityText').textContent =
+      state.activity || 'Menyinkronkan filter terbaru dari Seller Center...';
+    $('crawlProgressBar').style.width = '35%';
+  } else if (isScraping) {
+    if (badgeEl) badgeEl.textContent = 'CRAWLING BERJALAN';
     const target = state.maxLimit || 100;
     const count = state.totalTarget || 0;
     const pct = Math.min(100, Math.round((count / target) * 100));

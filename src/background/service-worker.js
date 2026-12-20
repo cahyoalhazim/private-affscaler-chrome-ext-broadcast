@@ -75,7 +75,7 @@ function buildCreatorProfileUrl(creator, shopId, shopRegion = 'ID') {
   return url.toString();
 }
 
-async function waitForTabLoad(tabId, timeoutMs = 25000) {
+async function waitForTabLoad(tabId, timeoutMs = 45000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -92,7 +92,7 @@ async function waitForTabLoad(tabId, timeoutMs = 25000) {
   throw new Error('Timeout menunggu halaman dimuat.');
 }
 
-async function sendMessageToTab(tabId, message, retries = 3, fallbackFiles = null) {
+async function sendMessageToTab(tabId, message, retries = 4, fallbackFiles = null) {
   for (let i = 0; i < retries; i++) {
     try {
       return await chrome.tabs.sendMessage(tabId, message);
@@ -108,14 +108,14 @@ async function sendMessageToTab(tabId, message, retries = 3, fallbackFiles = nul
             target: { tabId },
             files: fallbackFiles,
           });
-          await sleep(400);
+          await sleep(800);
           continue;
         } catch {
           // Fall through to normal retry
         }
       }
       if (i === retries - 1) throw err;
-      await sleep(700);
+      await sleep(900);
     }
   }
 }
@@ -239,6 +239,11 @@ async function syncDynamicFilters() {
   isFilterSyncRunning = true;
   activeFilterSyncPromise = (async () => {
     let targetTab = null;
+    const prevState = await getCampaignState();
+    const canSetSyncState =
+      prevState.status === CAMPAIGN_STATUS.IDLE ||
+      prevState.status === CAMPAIGN_STATUS.COMPLETED ||
+      prevState.status === CAMPAIGN_STATUS.ABORTED;
 
     try {
       const session = await checkSellerSession();
@@ -246,8 +251,27 @@ async function syncDynamicFilters() {
         throw new Error('Silakan login ke Tokopedia / TikTok Shop Seller Center terlebih dahulu.');
       }
 
+      if (canSetSyncState) {
+        await saveCampaignState({
+          ...createInitialCampaignState(),
+          status: CAMPAIGN_STATUS.SYNCING_FILTERS,
+          phase: 'Sinkronisasi Filter Dinamis',
+          activity: 'Menyinkronkan filter terbaru dari Seller Center...',
+        });
+        await chrome.action.setBadgeText({ text: 'SYNC' }).catch(() => {});
+        await chrome.action.setBadgeBackgroundColor({ color: '#e64325' }).catch(() => {});
+      }
+
       const url = buildCreatorFindUrl(session.shopId, session.shopRegion || 'ID');
       targetTab = await chrome.tabs.create({ url, active: false });
+
+      if (canSetSyncState) {
+        const s = await getCampaignState();
+        if (s.status === CAMPAIGN_STATUS.SYNCING_FILTERS) {
+          s.workerTabId = targetTab.id;
+          await saveCampaignState(s);
+        }
+      }
 
       await waitForTabLoad(targetTab.id);
       await sleep(1200);
@@ -284,6 +308,11 @@ async function syncDynamicFilters() {
       }
       isFilterSyncRunning = false;
       activeFilterSyncPromise = null;
+      const afterState = await getCampaignState();
+      if (afterState.status === CAMPAIGN_STATUS.SYNCING_FILTERS) {
+        await saveCampaignState(createInitialCampaignState());
+        await chrome.action.setBadgeText({ text: '' }).catch(() => {});
+      }
     }
   })();
 
@@ -688,8 +717,18 @@ async function isTabAlive(tabId) {
 }
 
 async function scrapePreview(payload) {
+  if (activeFilterSyncPromise) {
+    try {
+      await activeFilterSyncPromise;
+    } catch {
+      // Ignore sync error and proceed with scraping
+    }
+  }
+
   const current = await getCampaignState();
-  if (
+  if (current.status === CAMPAIGN_STATUS.SYNCING_FILTERS) {
+    await saveCampaignState(createInitialCampaignState());
+  } else if (
     current.status === CAMPAIGN_STATUS.SCRAPING ||
     current.status === CAMPAIGN_STATUS.SENDING
   ) {
@@ -853,6 +892,7 @@ async function scrapePreview(payload) {
 
     await chrome.action.setBadgeText({ text: String(uniqueCreators.length) });
     await chrome.action.setBadgeBackgroundColor({ color: '#12b749' });
+    await playCompletionChime();
 
     return updatedState;
   } catch (err) {

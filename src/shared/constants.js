@@ -1,5 +1,5 @@
 export const SELLER_ORIGIN = 'https://seller-id.tokopedia.com';
-export const CREATOR_FIND_URL = `${SELLER_ORIGIN}/affiliate/creator/find`;
+export const CREATOR_FIND_URL = `${SELLER_ORIGIN}/affiliate/creator`;
 export const CHAT_IM_URL = `${SELLER_ORIGIN}/affiliate/im`;
 export const LOGIN_URL = `${SELLER_ORIGIN}/account/login`;
 
@@ -17,6 +17,7 @@ export const STORAGE_KEYS = {
 
 export const CAMPAIGN_STATUS = {
   IDLE: 'IDLE',
+  SYNCING_FILTERS: 'SYNCING_FILTERS',
   SCRAPING: 'SCRAPING',
   REVIEWING: 'REVIEWING',
   SENDING: 'SENDING',

@@ -1,31 +1,55 @@
-function playChime() {
+async function playFallbackChime() {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return;
 
   const ctx = new AudioCtx();
-  const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
+  try {
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
 
-  notes.forEach((freq, idx) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.11);
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.11);
 
-    gain.gain.setValueAtTime(0.001, ctx.currentTime + idx * 0.11);
-    gain.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime + idx * 0.11 + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.11 + 0.35);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.22, ctx.currentTime + idx * 0.11 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.11 + 0.35);
 
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
 
-    osc.start(ctx.currentTime + idx * 0.11);
-    osc.stop(ctx.currentTime + idx * 0.11 + 0.38);
-  });
+      osc.start(ctx.currentTime + idx * 0.11);
+      osc.stop(ctx.currentTime + idx * 0.11 + 0.38);
+    });
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 1000);
+  } catch {
+    ctx.close().catch(() => {});
+  }
+}
+
+async function playChime() {
+  try {
+    const audioUrl = chrome.runtime.getURL('src/offscreen/tamatlah-sudah.mp3');
+    const audio = new Audio(audioUrl);
+    audio.volume = 0.9;
+    await audio.play();
+  } catch {
+    await playFallbackChime();
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'PLAY_CHIME') {
-    playChime();
-    sendResponse({ ok: true });
+    playChime()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
   }
 });
