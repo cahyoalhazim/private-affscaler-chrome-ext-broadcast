@@ -80,80 +80,159 @@
       .replace(/^_|_$/g, '');
   }
 
+  function stripCountSuffix(label) {
+    return normalizeText(label).replace(/\s*\(\d+\)\s*$/, '').trim();
+  }
+
+  function findFilterForm() {
+    const forms = Array.from(document.querySelectorAll('main form, form'));
+    return (
+      forms.find((f) => {
+        const txt = normalizeText(f.textContent);
+        return txt.includes('Kategori produk') || txt.includes('Umur pengikut') || txt.includes('GMV');
+      }) || document.querySelector('main') || document.body
+    );
+  }
+
+  function closeOpenPopovers() {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    document.body?.click();
+  }
+
+  async function extractCascaderFromOpenPopover() {
+    const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
+      (m) => m.offsetParent !== null
+    );
+    if (menus.length === 0) return null;
+
+    const level1Items = Array.from(menus[0].querySelectorAll('[role="menuitem"]'));
+    const options = [];
+
+    for (const item of level1Items) {
+      const parentLabel = stripCountSuffix(item.textContent);
+      if (!parentLabel) continue;
+      item.click();
+      await sleep(160);
+
+      const updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
+        (m) => m.offsetParent !== null
+      );
+      const level2Menu = updatedMenus[1];
+      const children = level2Menu
+        ? Array.from(level2Menu.querySelectorAll('[role="menuitem"]'))
+            .map((ch) => stripCountSuffix(ch.textContent))
+            .filter(Boolean)
+        : [];
+
+      options.push({
+        label: parentLabel,
+        children: Array.from(new Set(children)),
+      });
+    }
+
+    return options.length > 0 ? options : null;
+  }
+
   /**
-   * Dynamically extracts filter tabs, groups, and options from the "Temukan Kreator" DOM.
-   * Falls back gracefully if Seller Center UI structure varies.
+   * Dynamically extracts filter tabs, dropdowns, and cascading options from Seller Center.
    */
   async function extractDynamicFilters() {
     await sleep(600);
 
     const tabs = [];
     const tabCandidates = Array.from(
-      document.querySelectorAll('[role="tab"], .arco-tabs-tab, .theme-arco-tabs-tab, [class*="filter-tab"]')
+      document.querySelectorAll('[role="radio"], [role="tab"], button')
     ).filter((el) => {
       const txt = normalizeText(el.textContent);
-      return ['Kreator', 'Pengikut', 'Performa'].some((k) => txt.includes(k));
+      return ['Kreator', 'Pengikut', 'Performa'].includes(txt);
     });
 
-    const extractGroupsFromContainer = (container) => {
+    const seenTabLabels = new Set();
+    for (const tabEl of tabCandidates) {
+      const tabLabel = normalizeText(tabEl.textContent);
+      if (seenTabLabels.has(tabLabel)) continue;
+      seenTabLabels.add(tabLabel);
+
+      tabEl.click();
+      await sleep(350);
+
+      const form = findFilterForm();
       const groups = [];
-      const groupEls = container.querySelectorAll(
-        '[class*="filter-item"], [class*="filter-group"], .arco-form-item, [data-testid*="filter"]'
-      );
+      const triggers = Array.from(form.querySelectorAll('button')).filter((btn) => {
+        const txt = normalizeText(btn.textContent);
+        return txt && txt !== 'Reset' && !['Kreator', 'Pengikut', 'Performa'].includes(txt);
+      });
 
-      groupEls.forEach((groupEl) => {
-        const labelEl = groupEl.querySelector('label, [class*="label"], [class*="title"]');
-        const label = normalizeText(labelEl?.textContent);
-        if (!label || label.length > 60) return;
+      for (const trigger of triggers) {
+        const label = normalizeText(trigger.textContent);
+        if (!label || label.length > 60) continue;
 
-        const optionEls = Array.from(
-          groupEl.querySelectorAll(
-            'button, [role="option"], [role="checkbox"], [role="radio"], .arco-checkbox, .arco-radio, .arco-tag, .arco-select-option'
-          )
-        );
-        const options = Array.from(
-          new Set(
-            optionEls
-              .map((o) => normalizeText(o.textContent))
-              .filter((t) => t && t !== label && t.length < 60)
-          )
-        );
+        trigger.click();
+        await sleep(300);
 
-        if (options.length > 0) {
+        const cascaderOpts = await extractCascaderFromOpenPopover();
+        if (cascaderOpts) {
           groups.push({
             id: slugify(label),
             label,
-            type: groupEl.querySelector('[type="checkbox"], .arco-checkbox') ? 'multi' : 'single',
-            options,
+            type: 'cascader',
+            options: cascaderOpts,
           });
+          closeOpenPopovers();
+          await sleep(150);
+          continue;
         }
-      });
 
-      return groups;
-    };
-
-    if (tabCandidates.length > 0) {
-      for (const tabEl of tabCandidates) {
-        const tabLabel = normalizeText(tabEl.textContent);
-        tabEl.click();
-        await sleep(350);
-
-        const panel =
-          document.querySelector('[role="tabpanel"]:not([hidden]), .arco-tabs-content-item-active') ||
-          document.body;
-        const groups = extractGroupsFromContainer(panel);
-
-        if (groups.length > 0) {
-          tabs.push({
-            id: slugify(tabLabel),
-            label: tabLabel,
-            groups,
-          });
+        const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(
+          (lb) => lb.offsetParent !== null
+        );
+        if (listbox) {
+          const isRadio = Boolean(listbox.querySelector('[role="radio"]'));
+          const optEls = Array.from(
+            listbox.querySelectorAll('[role="radio"], [role="option"], [role="checkbox"], label')
+          );
+          const options = Array.from(
+            new Set(optEls.map((o) => normalizeText(o.textContent)).filter((t) => t && t.length < 60))
+          );
+          if (options.length > 0) {
+            groups.push({
+              id: slugify(label),
+              label,
+              type: isRadio ? 'single' : 'multi',
+              options,
+            });
+          }
         }
+
+        closeOpenPopovers();
+        await sleep(150);
+      }
+
+      // Inline quick checkboxes (e.g., Star Creator, Tidak diundang dalam 90 hari terakhir)
+      const inlineChecks = Array.from(form.querySelectorAll('label, [role="checkbox"]')).filter(
+        (el) => {
+          const txt = normalizeText(el.textContent);
+          return txt === 'Star Creator' || txt.includes('90 hari');
+        }
+      );
+      if (inlineChecks.length > 0) {
+        groups.push({
+          id: 'quick_filters',
+          label: 'Filter Cepat',
+          type: 'toggle',
+          options: Array.from(new Set(inlineChecks.map((el) => normalizeText(el.textContent)))),
+        });
+      }
+
+      if (groups.length > 0) {
+        tabs.push({
+          id: slugify(tabLabel),
+          label: tabLabel,
+          groups,
+        });
       }
     }
 
-    // If live DOM didn't yield structured tabs (e.g., collapsed filter drawer), return null so caller keeps/merges default
     if (tabs.length === 0) {
       return {
         syncedAt: Date.now(),
@@ -169,12 +248,70 @@
     };
   }
 
-  async function applyFiltersToDom(selectedFilters) {
+  async function applyCascaderValues(triggerLabel, values) {
+    const form = findFilterForm();
+    const triggerBtn = Array.from(form.querySelectorAll('button')).find(
+      (b) => normalizeText(b.textContent) === triggerLabel
+    );
+    if (!triggerBtn) return false;
+
+    triggerBtn.click();
+    await sleep(350);
+
+    let applied = false;
+    for (const rawVal of values) {
+      const parts = String(rawVal).split('>').map((p) => p.trim()).filter(Boolean);
+      if (parts.length === 0) continue;
+      const parentName = parts[0];
+      const childName = parts[1] || null;
+
+      const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
+        (m) => m.offsetParent !== null
+      );
+      if (menus.length === 0) break;
+
+      const parentItem = Array.from(menus[0].querySelectorAll('[role="menuitem"]')).find(
+        (item) => stripCountSuffix(item.textContent).toLowerCase() === parentName.toLowerCase()
+      );
+      if (!parentItem) continue;
+
+      if (!childName) {
+        const cb = parentItem.querySelector('input[type="checkbox"], [role="checkbox"]') || parentItem;
+        cb.click();
+        applied = true;
+        await sleep(220);
+      } else {
+        parentItem.click();
+        await sleep(260);
+        const updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
+          (m) => m.offsetParent !== null
+        );
+        const childMenu = updatedMenus[1];
+        if (childMenu) {
+          const childItem = Array.from(childMenu.querySelectorAll('[role="menuitem"]')).find(
+            (item) => stripCountSuffix(item.textContent).toLowerCase() === childName.toLowerCase()
+          );
+          if (childItem) {
+            const cb = childItem.querySelector('input[type="checkbox"], [role="checkbox"]') || childItem;
+            cb.click();
+            applied = true;
+            await sleep(220);
+          }
+        }
+      }
+    }
+
+    closeOpenPopovers();
+    await sleep(300);
+    return applied;
+  }
+
+  async function applyFiltersToDom(selectedFilters, filterSchema = null) {
     if (!selectedFilters || typeof selectedFilters !== 'object') return false;
 
     const entries = Object.entries(selectedFilters).filter(([, val]) => {
       if (Array.isArray(val)) return val.length > 0;
-      return Boolean(val) && val !== 'Semua';
+      return Boolean(val) && val !== 'Semua' && val !== 'Relevansi';
     });
 
     if (entries.length === 0) return false;
@@ -183,20 +320,147 @@
     interceptedCreators.length = 0;
     window.postMessage({ source: 'AFFSCALER_CLEAR_INTERCEPTED' }, window.location.origin);
 
+    const groupTabMap = {
+      kategori_produk: 'Kreator',
+      rata_persentase_komisi: 'Kreator',
+      jenis_konten: 'Kreator',
+      agensi_kreator: 'Kreator',
+      level_kreator: 'Kreator',
+      bahasa_konten: 'Kreator',
+      quick_filters: 'Kreator',
+      umur_pengikut: 'Pengikut',
+      gender_pengikut: 'Pengikut',
+      jumlah_pengikut: 'Pengikut',
+      gmv: 'Performa',
+      produk_terjual: 'Performa',
+      rata_tayangan_per_video: 'Performa',
+      rata_penonton_per_live: 'Performa',
+      tingkat_interaksi: 'Performa',
+      perkiraan_kemungkinan_memosting: 'Performa',
+      kolaborasi_merek: 'Performa',
+    };
+
+    const groupLabelMap = {
+      kategori_produk: 'Kategori produk',
+      rata_persentase_komisi: 'Rata-rata persentase komisi',
+      jenis_konten: 'Jenis konten',
+      agensi_kreator: 'Agensi kreator',
+      level_kreator: 'Level kreator',
+      bahasa_konten: 'Bahasa konten',
+      umur_pengikut: 'Umur pengikut',
+      gender_pengikut: 'Gender pengikut',
+      jumlah_pengikut: 'Jumlah pengikut',
+      gmv: 'GMV',
+      produk_terjual: 'Produk terjual',
+      rata_tayangan_per_video: 'Rata-rata tayangan per video',
+      rata_penonton_per_live: 'Rata-rata penonton per LIVE',
+      tingkat_interaksi: 'Tingkat interaksi',
+      perkiraan_kemungkinan_memosting: 'Perkiraan kemungkinan memosting',
+      kolaborasi_merek: 'Kolaborasi merek',
+    };
+
+    const cascaderIds = new Set(['kategori_produk']);
+
+    // Merge dynamically synced filterSchema so any new/renamed Seller Center filters also apply
+    if (filterSchema?.tabs) {
+      for (const tab of filterSchema.tabs) {
+        for (const group of tab.groups || []) {
+          if (tab.label && tab.label !== 'Umum') groupTabMap[group.id] = tab.label;
+          if (group.label) groupLabelMap[group.id] = group.label;
+          if (group.type === 'cascader') cascaderIds.add(group.id);
+        }
+      }
+    }
+
     let clickedAny = false;
-    for (const [, value] of entries) {
+
+    for (const [groupId, value] of entries) {
       const targetLabels = Array.isArray(value) ? value : [value];
-      for (const targetLabel of targetLabels) {
-        const candidates = Array.from(
-          document.querySelectorAll(
-            'button, [role="option"], [role="checkbox"], [role="radio"], .arco-checkbox, .arco-tag, .arco-select-option, label'
-          )
+
+      if (cascaderIds.has(groupId)) {
+        const tabBtn = Array.from(document.querySelectorAll('[role="radio"], button')).find(
+          (el) => normalizeText(el.textContent) === (groupTabMap[groupId] || 'Kreator')
         );
-        const match = candidates.find((el) => normalizeText(el.textContent) === targetLabel);
-        if (match) {
-          match.click();
-          clickedAny = true;
+        if (tabBtn) {
+          tabBtn.click();
           await sleep(250);
+        }
+        if (await applyCascaderValues(groupLabelMap[groupId] || 'Kategori produk', targetLabels)) {
+          clickedAny = true;
+        }
+        continue;
+      }
+
+      if (groupId === 'urutkan_berdasarkan') {
+        const combo = document.querySelector('[role="combobox"]');
+        if (combo) {
+          combo.click();
+          await sleep(250);
+          const opt = Array.from(
+            document.querySelectorAll('[role="listbox"] [role="radio"], [role="listbox"] [role="option"]')
+          ).find((el) => normalizeText(el.textContent) === targetLabels[0]);
+          if (opt) {
+            opt.click();
+            clickedAny = true;
+            await sleep(300);
+          }
+          closeOpenPopovers();
+        }
+        continue;
+      }
+
+      const tabName = groupTabMap[groupId];
+      if (tabName) {
+        const tabBtn = Array.from(document.querySelectorAll('[role="radio"], button')).find(
+          (el) => normalizeText(el.textContent) === tabName
+        );
+        if (tabBtn) {
+          tabBtn.click();
+          await sleep(250);
+        }
+      }
+
+      if (groupId === 'quick_filters') {
+        const form = findFilterForm();
+        for (const lbl of targetLabels) {
+          const cb = Array.from(form.querySelectorAll('label, [role="checkbox"]')).find(
+            (el) => normalizeText(el.textContent) === lbl
+          );
+          if (cb) {
+            cb.click();
+            clickedAny = true;
+            await sleep(220);
+          }
+        }
+        continue;
+      }
+
+      const triggerLabel = groupLabelMap[groupId];
+      if (triggerLabel) {
+        const form = findFilterForm();
+        const triggerBtn = Array.from(form.querySelectorAll('button')).find(
+          (b) => normalizeText(b.textContent) === triggerLabel
+        );
+        if (triggerBtn) {
+          triggerBtn.click();
+          await sleep(300);
+          const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(
+            (lb) => lb.offsetParent !== null
+          );
+          if (listbox) {
+            for (const targetLabel of targetLabels) {
+              const opt = Array.from(
+                listbox.querySelectorAll('[role="radio"], [role="option"], [role="checkbox"], label')
+              ).find((el) => normalizeText(el.textContent) === targetLabel);
+              if (opt) {
+                opt.click();
+                clickedAny = true;
+                await sleep(200);
+              }
+            }
+          }
+          closeOpenPopovers();
+          await sleep(200);
         }
       }
     }
@@ -331,7 +595,7 @@
     }
   }
 
-  async function scrapeCreatorsWithAutoScroll(selectedFilters, maxLimit) {
+  async function scrapeCreatorsWithAutoScroll(selectedFilters, maxLimit, filterSchema = null) {
     if (isLoginPage()) {
       return { success: false, authExpired: true, error: 'Sesi login terputus.' };
     }
@@ -343,7 +607,7 @@
 
     window.postMessage({ source: 'AFFSCALER_REQUEST_INTERCEPTED' }, window.location.origin);
     await waitForCreatorList(10000);
-    const filtersApplied = await applyFiltersToDom(selectedFilters);
+    const filtersApplied = await applyFiltersToDom(selectedFilters, filterSchema);
     if (filtersApplied) {
       await waitForCreatorList(6000);
     }
@@ -458,7 +722,8 @@
         try {
           const res = await scrapeCreatorsWithAutoScroll(
             payload?.selectedFilters || {},
-            payload?.maxLimit || 100
+            payload?.maxLimit || 100,
+            payload?.filterSchema || null
           );
           sendResponse(res);
         } catch (err) {

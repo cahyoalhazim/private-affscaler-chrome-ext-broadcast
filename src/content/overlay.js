@@ -30,12 +30,12 @@
       position: fixed;
       inset: 0;
       z-index: 2147483647;
-      background: rgba(238, 241, 246, 0.78);
-      backdrop-filter: blur(5px);
+      background: rgba(248, 248, 249, 0.84);
+      backdrop-filter: blur(6px);
       display: flex;
       align-items: center;
       justify-content: center;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      font-family: "Plus Jakarta Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       pointer-events: all;
       user-select: none;
     `;
@@ -43,8 +43,8 @@
     el.innerHTML = `
       <div style="
         background: #ffffff;
-        color: #111827;
-        border: 1px solid #e5e7eb;
+        color: #0d0d0f;
+        border: 1px solid #d9d9db;
         border-radius: 24px;
         padding: 24px 26px;
         width: 430px;
@@ -53,9 +53,9 @@
       ">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
           <span style="
-            background: rgba(0, 102, 255, 0.1);
-            color: #0066ff;
-            border: 1px solid rgba(0, 102, 255, 0.2);
+            background: rgba(230, 67, 37, 0.1);
+            color: #e64325;
+            border: 1px solid rgba(230, 67, 37, 0.2);
             font-size: 11px;
             font-weight: 700;
             padding: 4px 11px;
@@ -75,11 +75,15 @@
           Menyiapkan halaman...
         </div>
 
-        <div style="background:#e5e7eb;border-radius:999px;height:6px;overflow:hidden;margin-bottom:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:600;color:#43434c;margin-bottom:6px;">
+          <span>Progres Otomatisasi</span>
+          <span id="affscaler-ov-pct" style="color:#e64325;">0%</span>
+        </div>
+        <div style="background:#eaeaea;border-radius:999px;height:7px;overflow:hidden;margin-bottom:14px;">
           <div id="affscaler-ov-bar" style="
             height: 100%;
             width: 0%;
-            background: #0066ff;
+            background: linear-gradient(90deg, #e64325, #f59e3d);
             border-radius: 999px;
             transition: width 0.3s ease;
           "></div>
@@ -92,16 +96,16 @@
           </div>
           <div style="background:#f8fafc;border:1px solid #e5e7eb;padding:10px;border-radius:14px;">
             <div style="font-size:11px;color:#6b7280;">Berhasil</div>
-            <div id="affscaler-ov-sent" style="font-size:15px;font-weight:700;color:#059669;">0</div>
+            <div id="affscaler-ov-sent" style="font-size:15px;font-weight:700;color:#12b749;">0</div>
           </div>
           <div style="background:#f8fafc;border:1px solid #e5e7eb;padding:10px;border-radius:14px;">
             <div style="font-size:11px;color:#6b7280;">Gagal</div>
-            <div id="affscaler-ov-failed" style="font-size:15px;font-weight:700;color:#dc2626;">0</div>
+            <div id="affscaler-ov-failed" style="font-size:15px;font-weight:700;color:#e44347;">0</div>
           </div>
         </div>
 
-        <div style="margin-top:14px;font-size:11px;color:#6b7280;text-align:center;">
-          Anda dapat bekerja normal di tab lain. Kontrol kampanye tersedia di popup ekstensi.
+        <div style="margin-top:14px;font-size:11px;color:#828288;text-align:center;">
+          Mohon jangan tutup atau klik tab Seller Center ini selama proses berjalan. Kontrol Jeda/Stop tersedia di popup Affscaler.
         </div>
       </div>
     `;
@@ -123,6 +127,7 @@
     const phaseEl = document.getElementById('affscaler-ov-phase');
     const activityEl = document.getElementById('affscaler-ov-activity');
     const barEl = document.getElementById('affscaler-ov-bar');
+    const pctEl = document.getElementById('affscaler-ov-pct');
     const progEl = document.getElementById('affscaler-ov-progress');
     const sentEl = document.getElementById('affscaler-ov-sent');
     const failedEl = document.getElementById('affscaler-ov-failed');
@@ -131,6 +136,7 @@
     if (phaseEl) phaseEl.textContent = data.phase || 'Memproses Broadcast...';
     if (activityEl) activityEl.textContent = data.activity || '';
     if (barEl) barEl.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
     if (progEl) progEl.textContent = `${current} / ${total}`;
     if (sentEl) sentEl.textContent = String(data.sentCount || 0);
     if (failedEl) failedEl.textContent = String(data.failedCount || 0);

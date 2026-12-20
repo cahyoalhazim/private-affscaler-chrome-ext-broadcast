@@ -11,11 +11,17 @@ import {
   createInitialCampaignState,
   getTemplates,
   getActiveTemplateId,
+  getFilterSchema,
   getSelectedFilters,
   getSettings,
   saveFilterSchema,
   saveReport,
   deduplicateCreators,
+  getCreatorDatabase,
+  saveCreatorDatabase,
+  mergeCreatorsIntoDatabase,
+  updateCreatorStatusInDatabase,
+  getCreatorKey,
   getWindowQuota,
   incrementWindowQuota,
   isWindowQuotaReached,
@@ -546,6 +552,13 @@ async function runSendingLoop() {
         consecutiveFailures += 1;
       }
 
+      await updateCreatorStatusInDatabase(
+        creator,
+        success,
+        state.templateName,
+        sendResult?.reason || (success ? 'Terkirim via Chat IM' : 'Gagal mengirim')
+      );
+
       state.results.push({
         username: creator.username || '',
         display_name: creator.display_name || '',
@@ -657,9 +670,10 @@ async function scrapePreview(payload) {
   }
   const maxLimit = Math.max(1, Number(payload?.maxLimit || settings.maxLimit || 100));
   const selectedFilters = payload?.selectedFilters || (await getSelectedFilters());
+  const filterSchema = await getFilterSchema();
 
   await chrome.action.setBadgeText({ text: 'SCAN' });
-  await chrome.action.setBadgeBackgroundColor({ color: '#0066ff' });
+  await chrome.action.setBadgeBackgroundColor({ color: '#e64325' });
 
   const creatorFindUrl = buildCreatorFindUrl(session.shopId, session.shopRegion || 'ID');
   const workerTab = await chrome.tabs.create({
@@ -700,6 +714,7 @@ async function scrapePreview(payload) {
         type: MESSAGE_TYPES.APPLY_FILTERS_AND_SCRAPE,
         payload: {
           selectedFilters,
+          filterSchema,
           maxLimit,
         },
       },
@@ -748,14 +763,17 @@ async function scrapePreview(payload) {
       return emptyState;
     }
 
+    const { database } = await mergeCreatorsIntoDatabase(uniqueCreators);
+    const pendingInDb = database.filter((c) => c.status === 'pending');
+
     const updatedState = await getCampaignState();
     updatedState.status = CAMPAIGN_STATUS.REVIEWING;
-    updatedState.phase = 'Tahap 2: Pastikan Daftar Affiliator';
-    updatedState.scrapedCreators = uniqueCreators;
-    updatedState.totalTarget = uniqueCreators.length;
+    updatedState.phase = 'Tahap 2: Pilih Target & Pesan Campaign';
+    updatedState.scrapedCreators = pendingInDb.length > 0 ? pendingInDb : uniqueCreators;
+    updatedState.totalTarget = updatedState.scrapedCreators.length;
     updatedState.currentIndex = 0;
     updatedState.workerTabId = null;
-    updatedState.activity = `Berhasil! Ditemukan ${uniqueCreators.length} affiliator. Periksa daftar di popup lalu klik Kirim.`;
+    updatedState.activity = `Berhasil! ${uniqueCreators.length} kreator masuk Database (${pendingInDb.length} Belum Dikirim). Pilih template lalu klik Kirim.`;
     await saveCampaignState(updatedState);
 
     await updateWorkerOverlay(workerTab.id, updatedState);
@@ -767,7 +785,7 @@ async function scrapePreview(payload) {
     }
 
     await chrome.action.setBadgeText({ text: String(uniqueCreators.length) });
-    await chrome.action.setBadgeBackgroundColor({ color: '#059669' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#12b749' });
 
     return updatedState;
   } catch (err) {
@@ -781,8 +799,11 @@ async function scrapePreview(payload) {
 
 async function confirmAndSend(payload) {
   const state = await getCampaignState();
-  if (state.status !== CAMPAIGN_STATUS.REVIEWING) {
-    throw new Error('Tidak ada daftar affiliator yang siap dikirim.');
+  if (
+    state.status === CAMPAIGN_STATUS.SCRAPING ||
+    state.status === CAMPAIGN_STATUS.SENDING
+  ) {
+    throw new Error('Kampanye lain sedang berjalan.');
   }
 
   const session = await checkSellerSession();
@@ -803,10 +824,18 @@ async function confirmAndSend(payload) {
   const incomingCreators = Array.isArray(payload?.creators)
     ? payload.creators
     : state.scrapedCreators;
-  const approvedCreators = incomingCreators.filter((c) => c.selected !== false);
+  const db = await getCreatorDatabase();
+  const sentKeys = new Set(
+    db.filter((item) => item.status === 'sent').map((item) => item.key || getCreatorKey(item))
+  );
+  const approvedCreators = incomingCreators.filter((c) => {
+    if (c.selected === false) return false;
+    if (settings.skipAlreadySent !== false && sentKeys.has(getCreatorKey(c))) return false;
+    return true;
+  });
 
   if (approvedCreators.length === 0) {
-    throw new Error('Pilih minimal 1 affiliator untuk dikirimi pesan.');
+    throw new Error('Tidak ada affiliator (Belum Dikirim) yang dipilih untuk dikirimi pesan.');
   }
 
   // Refresh selected template in case user changed it before confirming
@@ -850,7 +879,7 @@ async function confirmAndSend(payload) {
   await saveCampaignState(state);
 
   await chrome.action.setBadgeText({ text: 'RUN' });
-  await chrome.action.setBadgeBackgroundColor({ color: '#0066ff' });
+  await chrome.action.setBadgeBackgroundColor({ color: '#e64325' });
 
   runSendingLoop();
   return state;
@@ -869,7 +898,11 @@ async function resetAllCampaignData() {
 
   const freshState = createInitialCampaignState();
   await saveCampaignState(freshState);
-  await chrome.storage.local.remove(['affscaler_window_quota', 'affscaler_reports']);
+  await chrome.storage.local.remove([
+    'affscaler_window_quota',
+    'affscaler_reports',
+    'affscaler_creator_db',
+  ]);
 
   try {
     await chrome.action.setBadgeText({ text: '' });
@@ -956,6 +989,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case MESSAGE_TYPES.RESET_DATA: {
         const state = await resetAllCampaignData();
         sendResponse({ success: true, state });
+        break;
+      }
+
+      case MESSAGE_TYPES.RESET_DATABASE: {
+        await saveCreatorDatabase([]);
+        const current = await getCampaignState();
+        if (current.status === CAMPAIGN_STATUS.REVIEWING) {
+          const fresh = createInitialCampaignState();
+          await saveCampaignState(fresh);
+          sendResponse({ success: true, state: fresh });
+        } else {
+          sendResponse({ success: true, state: current });
+        }
         break;
       }
 

@@ -9,8 +9,8 @@
 | **Integrasi Utama**    | Tokopedia / TikTok Shop Seller Center (`https://seller-id.tokopedia.com`) |
 | **Halaman Chat Utama** | `https://seller-id.tokopedia.com/affiliate/im`                            |
 | **Target Pengguna**    | _Product Owner_ / _Seller_ TikTok Shop & Tokopedia                        |
-| **Status**             | Draft v1.1 (Updated Chat IM Endpoint)                                     |
-| **Tanggal**            | 17 Desember 2026                                                          |
+| **Status**             | Implemented v1.1 (Affscaler Design System & Direct IM Flow)             |
+| **Tanggal**            | 20 Desember 2026                                                          |
 
 ---
 
@@ -26,8 +26,8 @@ Membangun **Ekstensi Google Chrome** khusus untuk _seller_ yang mengotomatisasi 
 
 1. Memvalidasi sesi login Seller Center.
 2. Menyediakan seluruh filter kreator langsung di dalam antarmuka ekstensi secara dinamis.
-3. Mengumpulkan (_scrape_) daftar affiliator hasil filter hingga batas maksimum yang ditentukan.
-4. Mengirimkan pesan _broadcast_ 1-on-1 berdasarkan _Master Template_ melalui halaman Chat Seller Center (`https://seller-id.tokopedia.com/affiliate/im`) pada satu tab terisolasi di latar belakang (tanpa mengganggu produktivitas pengguna dan terkunci dari intervensi manual).
+3. Mengumpulkan (_scrape_) daftar affiliator hasil filter hingga batas maksimum yang ditentukan melalui **JSON Interceptor** API Seller Center (dengan _fallback_ DOM), lalu menutup tab scraping dan menampilkan daftar **Review Affiliator** di popup sebelum pengiriman.
+4. Mengirimkan pesan _broadcast_ 1-on-1 berdasarkan _Master Template_ langsung melalui URL percakapan `https://seller-id.tokopedia.com/affiliate/im?creator_id=<creator_id>` pada satu tab terisolasi di latar belakang (tanpa mengganggu produktivitas pengguna dan terkunci dari intervensi manual).
 5. Memberikan laporan ringkasan lengkap beserta notifikasi suara/ekstensi setelah selesai.
 
 ---
@@ -95,31 +95,33 @@ Membangun **Ekstensi Google Chrome** khusus untuk _seller_ yang mengotomatisasi 
 | **Performa**        | GMV, Produk terjual, Rata-rata tayangan per video, Rata-rata penonton per LIVE, Tingkat interaksi, Perkiraan kemungkinan memosting, Kolaborasi merek, serta opsi _Filter berdasarkan GMV LIVE jualan_ (rentang/preset nominal).                                                                                                              |
 | **Umum / Tambahan** | Pengurutan (_Urutkan berdasarkan: Relevansi_, dll.) dan sinkronisasi ulang filter (_Refresh Filter_).                                                                                                                                                                                                                                        |
 
-### 5.4 Pengumpulan Daftar Affiliator (_Auto-Scroll & Scraping_) (`FR-04`)
+### 5.4 Pengumpulan Daftar Affiliator (_JSON Interceptor, Auto-Scroll & Review_) (`FR-04`)
 
-- Setelah pengguna menerapkan filter dari ekstensi dan menentukan **Batas Maksimum Affiliator (_Max Limit_)** (misalnya: `100`, `500`, `1000`), ekstensi menjalankan proses pengumpulan data.
+- Setelah pengguna menerapkan filter dari ekstensi dan menentukan **Batas Maksimum Affiliator (_Max Limit_)** (misalnya: `100`, `500`, `1000`), ekstensi menjalankan proses pengumpulan data (Tahap 1: **Cari Affiliator**).
+- **JSON Interceptor (`world: "MAIN"`):** Ekstensi menyadap response API `POST /api/v1/oec/affiliate/creator/marketplace/find` (`creator_profile_list`) untuk mengekstrak `creator_oecuid.value` (`creator_id`), `handle.value` (`username`), dan `nickname.value` (`display_name`) secara akurat tanpa bergantung pada class CSS UI, dengan _fallback_ DOM (`input[type="checkbox"][value]` untuk `creator_id` serta pengecualian widget chatbot/asisten).
 - Karena daftar kreator menggunakan _infinite scroll_, ekstensi melakukan _auto-scroll_ ke bagian bawah halaman secara bertahap hingga salah satu kondisi terpenuhi:
   1. Jumlah affiliator unik yang tersimpan mencapai nilai _Max Limit_.
-  2. Seluruh data hasil filter telah habis (tidak ada baris baru yang dimuat setelah beberapa percobaan scroll).
-- Data minimal yang disimpan per affiliator: `username`, `display_name`, `creator_id` (`cid`), `profile_url`, serta metadata ringkas yang tampil (GMV, produk terjual, rata-rata tayangan video, info pengikut).
-- Ekstensi melakukan deduplikasi otomatis agar tidak ada username yang dikirim dua kali dalam satu kampanye.
+  2. Seluruh data hasil filter telah habis (tidak ada data baru yang dimuat setelah beberapa percobaan scroll).
+- Data minimal yang disimpan per affiliator: `username`, `display_name`, `creator_id` (wajib valid 10–25 digit untuk jalur langsung), dan `profile_url`.
+- Ekstensi melakukan deduplikasi otomatis (berdasarkan `username`, `creator_id`, atau `display_name`) agar tidak ada kreator yang diproses dua kali dalam satu kampanye.
+- Setelah selesai, tab scraping ditutup otomatis dan daftar masuk ke tahap **Review Affiliator** di popup agar pengguna dapat memeriksa, mencari, mencentang/menghapus pilihan, atau melakukan **Reset Data** sebelum mengirim.
 
 ### 5.5 Pengiriman Pesan Broadcast 1-on-1 (`FR-05`)
 
-Terdapat dua pola navigasi yang teridentifikasi dari alur Seller Center; sistem menjadikan **Jalur Chat IM** sebagai metode utama untuk efisiensi:
+Ekstensi mengutamakan pembukaan percakapan langsung via `creator_id` agar pengiriman cepat dan akurat:
 
-1. **Metode Utama (Halaman Chat Terpadu):**
-   - Membuka halaman Chat (`https://seller-id.tokopedia.com/affiliate/im`, beserta parameter toko aktif seperti `shop_id` dan `shop_region` bila diperlukan oleh Seller Center).
-   - Mencari `username` atau nama kreator dari daftar hasil scraping pada kolom pencarian chat.
-   - Memilih akun kreator yang cocok secara eksak dari hasil pencarian.
-   - Memasukkan teks dari _Master Template_ yang dipilih ke kolom pesan, lalu menekan tombol kirim.
-2. **Metode Cadangan (Halaman Profil Kreator):**
-   - Jika pencarian chat tidak mengembalikan hasil, ekstensi dapat membuka profil kreator (`/affiliate/creator/detail?cid=...`) untuk memicu panel chat dan mengirimkan pesan.
+1. **Metode Utama (Direct Chat IM via `creator_id`):**
+   - Membuka langsung `https://seller-id.tokopedia.com/affiliate/im?creator_id=<creator_id>` (beserta `shop_id` dan `shop_region` aktif).
+   - Mengisi teks dari _Master Template_ ke `#imTextarea` secara bertahap (_bursts_) agar tahan terhadap _background tab timer throttling_.
+   - Menekan tombol kirim `#im_sdk_chat_input button.core-btn-primary` (dengan _fallback_ klik `MAIN` world via `__reactProps$.onClick` dan tombol `Enter`), lalu memverifikasi bahwa `#imTextarea` benar-benar kosong serta menangkap _toast_ penolakan Seller Center (mis. kuota 5 pesan tanpa balasan / jeda 30 hari).
+2. **Metode Cadangan (Pencarian Chat IM / Profil Kreator):**
+   - Jika `creator_id` tidak tersedia, ekstensi mencari `username`/`display_name` secara eksak di Chat IM atau membuka profil kreator (`/affiliate/creator/detail?cid=...`) untuk menekan tombol ikon chat.
 
 ### 5.6 Eksekusi Latar Belakang & Kunci Anti-Intervensi (`FR-06`)
 
-- Seluruh proses _scraping_ lanjutan dan pengiriman _chat_ berjalan di dalam **satu tab Chrome khusus** (_dedicated worker tab_) di latar belakang agar tidak mengganggu produktivitas pengguna pada tab lain maupun aplikasi di laptop.
-- **Human Intervention Lock:** Selama proses berjalan, tab khusus tersebut menampilkan _overlay_ transparan/semi-transparan yang memblokir klik, ketikan, dan _scroll_ manual dari manusia (`pointer-events: none` / _blocking layer_). Pengguna tetap bisa melihat pembaruan status secara _real-time_ di dalam tab tersebut tanpa dapat mengintervensi prosesnya secara tidak sengaja.
+- Seluruh proses _scraping_ dan pengiriman _chat_ berjalan di dalam **satu tab Chrome khusus** (_dedicated worker tab_) di latar belakang agar tidak mengganggu produktivitas pengguna pada tab lain maupun aplikasi di laptop.
+- **Human Intervention Lock:** Selama proses berjalan, tab khusus tersebut menampilkan _overlay_ semi-transparan yang hanya memblokir klik, ketikan, dan _scroll_ manual manusia (`e.isTrusted === true`), sambil tetap mengizinkan event otomatis milik ekstensi (`!e.isTrusted`) berjalan normal.
+- **MV3 Keep-Alive & Jeda Aman:** Service worker menjaga loop tetap hidup di latar belakang, menerapkan jeda acak antar pesan (`minDelayMs`–`maxDelayMs`), jeda batch (`batchSize`), batas kuota jendela waktu (`windowLimit` / `windowCooldownHours`), serta _auto-pause_ jika gagal beruntun mencapai batas atau terdeteksi CAPTCHA/rate-limit.
 
 ### 5.7 Pelacakan Progres _Real-Time_ (`FR-07`)
 
@@ -163,17 +165,19 @@ Ketika seluruh antrean selesai diproses:
 [5. Pilih Master Template Broadcast]
         │
         ▼
-[6. Klik "Mulai Broadcast"]
+[6. Klik "1. Cari Affiliator"]
         │
         ▼
-[7. Buka 1 Tab Kerja Terisolasi + Aktifkan Anti-Intervention Overlay]
-        │
-        ├──► Tahap A: Auto-scroll & simpan daftar affiliator hingga Max Limit
-        │
-        └──► Tahap B: Loop per affiliator → Buka /affiliate/im → Cari di Chat → Kirim Template → Update Progres Real-Time
+[7. Tab Kerja Terisolasi: JSON Interceptor + Auto-Scroll hingga Max Limit → Tutup Tab Scraping]
         │
         ▼
-[8. Selesai: Bunyi Notifikasi + Notifikasi Ekstensi + Buka Tab Laporan Ringkasan]
+[8. Tahap Review di Popup: Cek/Pilih Affiliator (atau Reset Data) → Klik "2. Kirim Campaign"]
+        │
+        ▼
+[9. Tahap Pengiriman: Loop per Affiliator → Buka /affiliate/im?creator_id=... → Isi #imTextarea → Klik Kirim & Verifikasi → Jeda Aman]
+        │
+        ▼
+[10. Selesai: Bunyi Notifikasi (Offscreen) + Notifikasi Ekstensi + Buka Tab Laporan Ringkasan]
 ```
 
 ---
@@ -192,14 +196,18 @@ Ketika seluruh antrean selesai diproses:
 
 ## 8. Arsitektur Teknis Ringkas (Chrome Extension Manifest V3)
 
-- **Popup / Side Panel UI:** Antarmuka utama bagi pengguna untuk cek sesi, kelola _Master Template_, atur filter dinamis, set _max limit_, dan pantau progres _real-time_.
-- **Background Service Worker:** Mengatur _state machine_ kampanye, manajemen tab khusus (_dedicated tab_), antrean pengiriman, pencatatan log, notifikasi sistem (`chrome.notifications`), serta pembukaan tab laporan akhir.
-- **Content Scripts:**
-  - _Filter & Scraper Script_ (berjalan di `https://seller-id.tokopedia.com/affiliate/creator/*`): Mengekstrak opsi filter terbaru dan melakukan _auto-scroll_ pengumpulan daftar affiliator.
-  - _Chat Sender Script_ (berjalan di `https://seller-id.tokopedia.com/affiliate/im*`): Mencari username, memilih percakapan, mengisi template, mengirim pesan, dan merender _read-only overlay_ anti-intervensi beserta indikator progres _real-time_.
+- **Popup UI (`src/popup/popup.html`, `popup.js`, `popup.css`):** Antarmuka utama berukuran `430×600px` dengan identitas visual **Affscaler** (`Plus Jakarta Sans`, aksen `#E64325`, permukaan `#FFFFFF`/`#F8F8F9`) untuk cek sesi, kelola _Master Template_, atur filter dinamis, review daftar affiliator, reset data/riwayat, konfigurasi lanjutan terlipat (**Pengaturan Lanjutan: Jeda & Kuota**), dan pantau progres _real-time_.
+- **Background Service Worker (`src/background/service-worker.js`):** Mengatur _state machine_ kampanye (`IDLE`, `SCRAPING`, `REVIEWING`, `SENDING`, `PAUSED_*`, `COMPLETED`, `ABORTED`), manajemen tab khusus, kuota jendela waktu, keep-alive heartbeat, notifikasi sistem (`chrome.notifications`), serta pembukaan tab laporan akhir.
+- **Offscreen Document (`src/offscreen/offscreen.html`, `offscreen.js`):** Memutar suara notifikasi (_chime_) saat kampanye selesai.
+- **Content Scripts (pada `https://seller-id.tokopedia.com/affiliate/*`):**
+  - `src/content/json-interceptor.js` (`world: "MAIN"`, `document_start`): Menyadap response JSON API `creator_profile_list` dan mendukung eksekusi klik React di `MAIN` world (`AFFSCALER_MAIN_CLICK_SEND`).
+  - `src/content/creator-scraper.js`: Mengekstrak opsi filter dinamis, menerapkan filter, dan mengumpulkan daftar affiliator via buffer JSON Interceptor + fallback DOM.
+  - `src/content/chat-sender.js`: Mengisi `#imTextarea`, menekan tombol kirim `#im_sdk_chat_input button.core-btn-primary`, memverifikasi pengiriman, dan menangkap _toast_ penolakan/rate-limit/CAPTCHA.
+  - `src/content/overlay.js`: Merender _read-only overlay_ anti-intervensi yang memblokir input manual manusia (`e.isTrusted`) serta menampilkan progres _real-time_.
+- **Shared Modules (`src/shared/`):** `constants.js`, `storage.js`, dan `template-engine.js` (placeholder dinamis & spintax).
 - **Host Permissions (`manifest.json`):** `https://seller-id.tokopedia.com/*`
-- **Local Storage (`chrome.storage.local`):** Menyimpan daftar template pesan, cache struktur filter, antrean daftar affiliator, dan riwayat laporan kampanye.
-- **Report Page (`report.html`):** Halaman internal ekstensi yang dibuka otomatis setelah kampanye selesai untuk menampilkan ringkasan metrik.
+- **Local Storage (`chrome.storage.local`):** Menyimpan daftar template pesan, cache struktur filter, antrean daftar affiliator, kuota sesi, dan riwayat laporan kampanye.
+- **Report Page (`src/report/report.html`, `report.js`):** Halaman internal ekstensi yang dibuka otomatis setelah kampanye selesai untuk menampilkan ringkasan metrik dan ekspor CSV.
 
 ---
 
@@ -215,10 +223,10 @@ Ketika seluruh antrean selesai diproses:
 
 ## 10. Kriteria Penerimaan (_Acceptance Criteria_)
 
-- [ ] Ekstensi mampu mendeteksi apakah sesi `seller-id.tokopedia.com` aktif atau tidak sebelum mengizinkan proses berjalan.
-- [ ] Pengguna dapat menyimpan, mengedit, menghapus, dan memilih lebih dari satu _Master Template Broadcast_.
-- [ ] Filter **Kreator**, **Pengikut**, dan **Performa** muncul di dalam UI ekstensi dan ikut berubah jika ada pembaruan di halaman _Temukan Kreator_.
-- [ ] Pengumpulan data mendukung _auto-scroll_ dan berhenti otomatis tepat saat mencapai _Max Limit_ atau akhir daftar.
-- [ ] Pengiriman pesan berjalan di 1 tab terisolasi menuju `https://seller-id.tokopedia.com/affiliate/im` di latar belakang tanpa mengganggu aktivitas di tab lain.
-- [ ] Tab kerja yang sedang aktif tidak dapat diklik/diintervensi oleh pengguna selama proses berlangsung, namun tetap menampilkan progres _real-time_.
-- [ ] Saat selesai, ekstensi mengeluarkan suara notifikasi / notifikasi ekstensi dan membuka tab ringkasan yang mencantumkan waktu mulai, waktu selesai, total berhasil, dan total gagal.
+- [x] Ekstensi mampu mendeteksi apakah sesi `seller-id.tokopedia.com` aktif atau tidak sebelum mengizinkan proses berjalan.
+- [x] Pengguna dapat menyimpan, mengedit, menghapus, dan memilih lebih dari satu _Master Template Broadcast_.
+- [x] Filter **Kreator**, **Pengikut**, dan **Performa** muncul di dalam UI ekstensi dan ikut berubah jika ada pembaruan di halaman _Temukan Kreator_.
+- [x] Pengumpulan data mendukung _JSON Interceptor_ + _auto-scroll_, berhenti otomatis saat mencapai _Max Limit_ atau akhir daftar, menutup tab scraping, dan menampilkan daftar review sebelum dikirim.
+- [x] Pengiriman pesan berjalan di 1 tab terisolasi langsung ke `https://seller-id.tokopedia.com/affiliate/im?creator_id=...` di latar belakang tanpa mengganggu aktivitas di tab lain.
+- [x] Tab kerja yang sedang aktif memblokir klik/ketikan manual pengguna (`e.isTrusted`) selama proses berlangsung, namun tetap menampilkan progres _real-time_.
+- [x] Saat selesai, ekstensi mengeluarkan suara notifikasi / notifikasi ekstensi dan membuka tab ringkasan yang mencantumkan waktu mulai, waktu selesai, total berhasil, total gagal, serta ekspor CSV.

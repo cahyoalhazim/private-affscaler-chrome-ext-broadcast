@@ -127,18 +127,23 @@ export async function saveReport(report) {
 /**
  * Pure helper to deduplicate creators by normalized username or creator_id.
  */
+export function getCreatorKey(c) {
+  const cleanId = String(c?.creator_id || '').trim();
+  const cleanUsername = (c?.username || '').replace(/^@/, '').trim().toLowerCase();
+  const cleanName = (c?.display_name || '').trim().toLowerCase();
+  return (
+    (cleanId ? `c:${cleanId}` : '') ||
+    (cleanUsername ? `u:${cleanUsername}` : '') ||
+    (cleanName ? `n:${cleanName}` : '')
+  );
+}
+
 export function deduplicateCreators(creators, maxLimit = Infinity) {
   const seen = new Set();
   const unique = [];
 
   for (const c of creators) {
-    const cleanUsername = (c.username || '').replace(/^@/, '').trim().toLowerCase();
-    const cleanId = String(c.creator_id || '').trim();
-    const cleanName = (c.display_name || '').trim().toLowerCase();
-    const key =
-      (cleanUsername ? `u:${cleanUsername}` : '') ||
-      (cleanId ? `c:${cleanId}` : '') ||
-      (cleanName ? `n:${cleanName}` : '');
+    const key = getCreatorKey(c);
     if (!key || seen.has(key)) continue;
     seen.add(key);
     unique.push(c);
@@ -146,6 +151,93 @@ export function deduplicateCreators(creators, maxLimit = Infinity) {
   }
 
   return unique;
+}
+
+export async function getCreatorDatabase() {
+  return await getFromStorage(STORAGE_KEYS.CREATOR_DB, []);
+}
+
+export async function saveCreatorDatabase(list) {
+  await setInStorage(STORAGE_KEYS.CREATOR_DB, list);
+}
+
+export async function mergeCreatorsIntoDatabase(newCreators) {
+  const existing = await getCreatorDatabase();
+  const byKey = new Map(existing.map((item) => [item.key || getCreatorKey(item), item]));
+  const now = Date.now();
+  let addedCount = 0;
+
+  for (const c of newCreators) {
+    const key = getCreatorKey(c);
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (prev) {
+      // Preserve 'sent' status so already-messaged creators are never reset to pending
+      byKey.set(key, {
+        ...prev,
+        username: c.username || prev.username || '',
+        display_name: c.display_name || prev.display_name || '',
+        creator_id: c.creator_id || prev.creator_id || '',
+        profile_url: c.profile_url || prev.profile_url || '',
+      });
+    } else {
+      addedCount += 1;
+      byKey.set(key, {
+        key,
+        username: c.username || '',
+        display_name: c.display_name || c.username || '',
+        creator_id: c.creator_id || '',
+        profile_url: c.profile_url || '',
+        status: 'pending',
+        lastTemplateName: '',
+        lastReason: '',
+        crawledAt: now,
+        sentAt: null,
+        selected: true,
+      });
+    }
+  }
+
+  const merged = Array.from(byKey.values());
+  await saveCreatorDatabase(merged);
+  return { database: merged, addedCount };
+}
+
+export async function updateCreatorStatusInDatabase(creator, success, templateName = '', reason = '') {
+  const db = await getCreatorDatabase();
+  const key = getCreatorKey(creator);
+  if (!key) return;
+
+  const idx = db.findIndex((item) => (item.key || getCreatorKey(item)) === key);
+  const nextStatus = success ? 'sent' : 'failed';
+  const now = Date.now();
+
+  if (idx >= 0) {
+    db[idx] = {
+      ...db[idx],
+      status: nextStatus,
+      lastTemplateName: templateName || db[idx].lastTemplateName || '',
+      lastReason: reason || '',
+      sentAt: success ? now : db[idx].sentAt,
+      selected: success ? false : db[idx].selected,
+    };
+  } else {
+    db.push({
+      key,
+      username: creator.username || '',
+      display_name: creator.display_name || creator.username || '',
+      creator_id: creator.creator_id || '',
+      profile_url: creator.profile_url || '',
+      status: nextStatus,
+      lastTemplateName: templateName || '',
+      lastReason: reason || '',
+      crawledAt: now,
+      sentAt: success ? now : null,
+      selected: false,
+    });
+  }
+
+  await saveCreatorDatabase(db);
 }
 
 /**

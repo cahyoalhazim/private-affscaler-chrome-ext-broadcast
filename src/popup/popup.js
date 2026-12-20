@@ -1,7 +1,8 @@
 import {
-  MESSAGE_TYPES,
   CAMPAIGN_STATUS,
+  MESSAGE_TYPES,
   LOGIN_URL,
+  DEFAULT_SETTINGS,
 } from '../shared/constants.js';
 import {
   getTemplates,
@@ -15,10 +16,14 @@ import {
   saveSettings,
   getCampaignState,
   getReports,
+  getCreatorDatabase,
+  saveCreatorDatabase,
   getWindowQuota,
   formatRemainingCooldown,
 } from '../shared/storage.js';
 import { validateTemplate } from '../shared/template-engine.js';
+
+const $ = (id) => document.getElementById(id);
 
 let templates = [];
 let activeTemplateId = null;
@@ -26,74 +31,90 @@ let editingTemplateId = null;
 let filterSchema = null;
 let selectedFilters = {};
 let activeFilterTabId = 'kreator';
+let activeCascaderParent = null;
+let cascaderSearchQuery = '';
 let isSessionValid = false;
 let toastTimer = null;
 
-const $ = (id) => document.getElementById(id);
+let creatorDatabase = [];
+let activeDbTab = 'pending'; // 'pending' | 'sent' | 'failed'
+let dbSearchQuery = '';
+let step2Targets = [];
+let manualWizardStep = null; // null = auto from campaign state; 1 | 2 = manual navigation
 
-function sendBg(type, payload = {}) {
-  return chrome.runtime.sendMessage({ type, payload });
-}
-
-function showToast(message, variant = 'error') {
+function showToast(msg, variant = 'error') {
   const toast = $('inlineToast');
   const text = $('inlineToastText');
-  text.textContent = message;
+  if (!toast || !text) return;
+  text.textContent = msg;
   toast.classList.remove('hidden', 'toast-success');
-  if (variant === 'success') {
-    toast.classList.add('toast-success');
-  }
+  if (variant === 'success') toast.classList.add('toast-success');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toast.classList.add('hidden');
-  }, 4500);
+  toastTimer = setTimeout(() => toast.classList.add('hidden'), 4200);
+}
+
+async function sendBg(type, payload = {}) {
+  return await chrome.runtime.sendMessage({ type, payload });
 }
 
 function switchToTab(tabName) {
-  document.querySelectorAll('.bottom-tab').forEach((b) => {
-    const isMatch = b.dataset.tab === tabName;
-    b.classList.toggle('active', isMatch);
-    b.setAttribute('aria-selected', String(isMatch));
+  document.querySelectorAll('.bottom-tab').forEach((t) => {
+    const isMatch = t.dataset.tab === tabName;
+    t.classList.toggle('active', isMatch);
+    t.setAttribute('aria-selected', String(isMatch));
   });
-  document.querySelectorAll('.tab-panel').forEach((p) => {
-    const isMatch = p.id === `panel-${tabName}`;
-    p.classList.toggle('active', isMatch);
-    p.hidden = !isMatch;
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    const isMatch = panel.id === `panel-${tabName}`;
+    panel.classList.toggle('active', isMatch);
+    panel.hidden = !isMatch;
   });
   if (tabName === 'riwayat') renderHistory();
+  if (tabName === 'database') refreshDatabaseUi();
 }
 
 function initNavTabs() {
-  document.querySelectorAll('.bottom-tab').forEach((btn) => {
-    btn.addEventListener('click', () => switchToTab(btn.dataset.tab));
+  document.querySelectorAll('.bottom-tab').forEach((tab) => {
+    tab.addEventListener('click', () => switchToTab(tab.dataset.tab));
   });
 }
 
+/* ==================== SESSION ==================== */
 async function refreshSession() {
-  $('sessionText').textContent = 'Memeriksa...';
-  $('btnRecheckSession').disabled = true;
-  const res = await sendBg(MESSAGE_TYPES.CHECK_SESSION);
-  $('btnRecheckSession').disabled = false;
-
-  const session = res?.session || { loggedIn: false, reason: 'Tidak dapat memeriksa sesi.' };
-  isSessionValid = Boolean(session.loggedIn);
-
   const dot = $('sessionDot');
-  dot.classList.remove('online', 'offline');
-  dot.classList.add(isSessionValid ? 'online' : 'offline');
+  const txt = $('sessionText');
+  const banner = $('authBanner');
+  const main = $('mainContainer');
+  dot.className = 'dot';
+  txt.textContent = 'Cek...';
 
-  if (isSessionValid) {
-    $('sessionText').textContent = session.shopId ? `Aktif (${session.shopId})` : 'Terhubung';
-    $('authBanner').classList.add('hidden');
-  } else {
-    $('sessionText').textContent = 'Belum Login';
-    $('authBannerReason').textContent = session.reason || 'Silakan login ke Seller Center.';
-    $('authBanner').classList.remove('hidden');
+  try {
+    const res = await sendBg(MESSAGE_TYPES.CHECK_SESSION);
+    const session = res?.session;
+    isSessionValid = Boolean(session?.loggedIn);
+
+    if (isSessionValid) {
+      dot.classList.add('online');
+      txt.textContent = session.shopName ? session.shopName.slice(0, 14) : 'Terhubung';
+      banner.classList.add('hidden');
+      main.classList.remove('hidden');
+    } else {
+      dot.classList.add('offline');
+      txt.textContent = 'Offline';
+      $('authBannerReason').textContent =
+        session?.reason || 'Silakan login ke Seller Center terlebih dahulu.';
+      banner.classList.remove('hidden');
+      main.classList.add('hidden');
+    }
+  } catch {
+    isSessionValid = false;
+    dot.classList.add('offline');
+    txt.textContent = 'Error';
+    banner.classList.remove('hidden');
+    main.classList.add('hidden');
   }
-
-  updateActionButtons(await getCampaignState());
 }
 
+/* ==================== TEMPLATES ==================== */
 function renderTemplateControls() {
   const select = $('selectCampaignTemplate');
   select.innerHTML = '';
@@ -106,279 +127,518 @@ function renderTemplateControls() {
   });
 
   const activeTpl = templates.find((t) => t.id === activeTemplateId) || templates[0];
-  $('campaignTemplatePreview').textContent = activeTpl ? activeTpl.content : '';
+  $('campaignTemplatePreview').textContent = activeTpl ? activeTpl.content : 'Belum ada template.';
 
-  const listEl = $('templateList');
-  listEl.innerHTML = '';
+  const list = $('templateList');
+  list.innerHTML = '';
   templates.forEach((t) => {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = `template-item ${t.id === editingTemplateId ? 'active' : ''}`;
-    item.setAttribute('role', 'listitem');
+    const item = document.createElement('div');
+    item.className = `template-item ${t.id === activeTemplateId ? 'active' : ''}`;
     item.innerHTML = `
-      <div>
-        <strong>${t.name}</strong>
-        <div style="font-size:11px;color:#6b7280;">${t.content.slice(0, 44)}...</div>
+      <div class="row-between">
+        <span class="template-item-title">${t.name}</span>
+        <span style="font-size:11px;color:#e64325;font-weight:600;">${
+          t.id === activeTemplateId ? 'Aktif' : 'Pilih'
+        }</span>
       </div>
-      <span style="font-size:11px;color:#0066ff;font-weight:600;">${t.id === activeTemplateId ? 'Aktif' : 'Pilih'}</span>
+      <div class="template-item-snippet">${t.content.slice(0, 72)}...</div>
     `;
-    item.addEventListener('click', () => {
+    item.addEventListener('click', async () => {
+      activeTemplateId = t.id;
       editingTemplateId = t.id;
+      await setActiveTemplateId(t.id);
       loadTemplateIntoEditor(t);
       renderTemplateControls();
     });
-    listEl.appendChild(item);
+    list.appendChild(item);
   });
 }
 
 function loadTemplateIntoEditor(tpl) {
-  if (!tpl) return;
-  $('editorTitle').textContent = `Edit: ${tpl.name}`;
+  if (!tpl) {
+    editingTemplateId = null;
+    $('templateEditorTitle').textContent = 'Template Baru';
+    $('inputTemplateName').value = '';
+    $('inputTemplateContent').value = '';
+    $('btnDeleteTemplate').classList.add('hidden');
+    return;
+  }
+  editingTemplateId = tpl.id;
+  $('templateEditorTitle').textContent = 'Edit Template';
   $('inputTemplateName').value = tpl.name;
   $('inputTemplateContent').value = tpl.content;
+  $('btnDeleteTemplate').classList.toggle('hidden', templates.length <= 1);
 }
 
-function countActiveFilters() {
-  let count = 0;
-  Object.values(selectedFilters).forEach((val) => {
-    if (Array.isArray(val)) count += val.length;
-    else if (val && val !== 'Semua') count += 1;
+/* ==================== FILTERS ==================== */
+function getActiveFilterEntries() {
+  const entries = [];
+  Object.entries(selectedFilters).forEach(([key, val]) => {
+    if (Array.isArray(val) && val.length > 0) {
+      val.forEach((v) => entries.push({ key, label: v }));
+    } else if (typeof val === 'string' && val && val !== 'Semua') {
+      entries.push({ key, label: val });
+    }
   });
-  $('filterCountBadge').textContent = String(count);
+  return entries;
 }
 
 function renderFilters() {
+  const entries = getActiveFilterEntries();
+  $('activeFilterSummary').textContent =
+    entries.length > 0
+      ? `${entries.length} filter aktif diterapkan`
+      : 'Semua kreator (belum ada filter aktif)';
+
+  const chipsEl = $('activeFilterChips');
+  chipsEl.innerHTML = '';
+  entries.slice(0, 6).forEach((e) => {
+    const tag = document.createElement('span');
+    tag.className = 'active-filter-tag';
+    tag.textContent = e.label;
+    chipsEl.appendChild(tag);
+  });
+  if (entries.length > 6) {
+    const more = document.createElement('span');
+    more.className = 'active-filter-tag';
+    more.textContent = `+${entries.length - 6} lainnya`;
+    chipsEl.appendChild(more);
+  }
+
+  const tabsContainer = $('filterSubTabs');
+  const groupsContainer = $('filterGroupsContainer');
   if (!filterSchema?.tabs?.length) return;
+
   if (!filterSchema.tabs.some((t) => t.id === activeFilterTabId)) {
     activeFilterTabId = filterSchema.tabs[0].id;
   }
 
-  const syncDate = filterSchema.syncedAt
-    ? new Date(filterSchema.syncedAt).toLocaleString('id-ID')
-    : 'Default PRD';
-  $('filterSyncInfo').textContent = `Sumber: ${filterSchema.source === 'dom_live' ? 'Live Seller Center' : 'Default PRD'} • ${syncDate}`;
-
-  const subtabsEl = $('filterSubtabs');
-  subtabsEl.innerHTML = '';
+  tabsContainer.innerHTML = '';
   filterSchema.tabs.forEach((tab) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `filter-subtab ${tab.id === activeFilterTabId ? 'active' : ''}`;
-    btn.setAttribute('role', 'tab');
-    btn.setAttribute('aria-selected', String(tab.id === activeFilterTabId));
+    btn.className = `subtab-btn ${tab.id === activeFilterTabId ? 'active' : ''}`;
     btn.textContent = tab.label;
     btn.addEventListener('click', () => {
       activeFilterTabId = tab.id;
       renderFilters();
     });
-    subtabsEl.appendChild(btn);
+    tabsContainer.appendChild(btn);
   });
 
   const activeTab = filterSchema.tabs.find((t) => t.id === activeFilterTabId);
-  const container = $('filterGroupsContainer');
-  container.innerHTML = '';
+  groupsContainer.innerHTML = '';
+  if (!activeTab) return;
 
-  (activeTab?.groups || []).forEach((group) => {
-    const card = document.createElement('div');
-    card.className = 'filter-group-card';
-
+  activeTab.groups.forEach((group) => {
+    const wrap = document.createElement('div');
     const title = document.createElement('div');
     title.className = 'filter-group-title';
     title.textContent = group.label;
-    card.appendChild(title);
+    wrap.appendChild(title);
 
-    const optsWrap = document.createElement('div');
-    optsWrap.className = 'filter-options';
+    if (group.type === 'cascader') {
+      const box = document.createElement('div');
+      box.className = 'cascader-box';
 
-    const currentVal = selectedFilters[group.id];
+      const searchInput = document.createElement('input');
+      searchInput.type = 'text';
+      searchInput.className = 'cascader-search';
+      searchInput.placeholder = 'Cari kategori atau sub-kategori...';
+      searchInput.value = cascaderSearchQuery;
+      searchInput.addEventListener('input', (e) => {
+        cascaderSearchQuery = e.target.value || '';
+        renderFilters();
+      });
+      box.appendChild(searchInput);
 
-    group.options.forEach((optLabel) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'filter-opt';
-      btn.textContent = optLabel;
+      const cols = document.createElement('div');
+      cols.className = 'cascader-columns';
 
-      const isSelected = Array.isArray(currentVal)
-        ? currentVal.includes(optLabel)
-        : currentVal === optLabel;
-      if (isSelected) btn.classList.add('selected');
-      btn.setAttribute('aria-pressed', String(Boolean(isSelected)));
+      const leftCol = document.createElement('div');
+      leftCol.className = 'cascader-col';
+      const rightCol = document.createElement('div');
+      rightCol.className = 'cascader-col';
 
-      btn.addEventListener('click', async () => {
+      const q = cascaderSearchQuery.trim().toLowerCase();
+      const options = (group.options || []).map((opt) =>
+        typeof opt === 'string' ? { label: opt, children: [] } : opt
+      );
+      const filteredParents = options.filter((p) => {
+        if (!q) return true;
+        if (p.label.toLowerCase().includes(q)) return true;
+        return (p.children || []).some((ch) => ch.toLowerCase().includes(q));
+      });
+
+      if (!activeCascaderParent || !filteredParents.some((p) => p.label === activeCascaderParent)) {
+        activeCascaderParent = filteredParents[0]?.label || null;
+      }
+
+      const currentArr = Array.isArray(selectedFilters[group.id])
+        ? [...selectedFilters[group.id]]
+        : [];
+
+      filteredParents.forEach((parent) => {
+        const row = document.createElement('div');
+        row.className = `cascader-row ${parent.label === activeCascaderParent ? 'expanded' : ''}`;
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = currentArr.includes(parent.label);
+        cb.addEventListener('click', (e) => e.stopPropagation());
+        cb.addEventListener('change', async () => {
+          const arr = Array.isArray(selectedFilters[group.id]) ? [...selectedFilters[group.id]] : [];
+          const idx = arr.indexOf(parent.label);
+          if (cb.checked && idx < 0) arr.push(parent.label);
+          else if (!cb.checked && idx >= 0) arr.splice(idx, 1);
+          selectedFilters[group.id] = arr;
+          await saveSelectedFilters(selectedFilters);
+          renderFilters();
+        });
+
+        const lbl = document.createElement('span');
+        lbl.className = 'cascader-row-label';
+        lbl.textContent =
+          parent.children?.length > 0 ? `${parent.label} (${parent.children.length})` : parent.label;
+
+        row.appendChild(cb);
+        row.appendChild(lbl);
+
+        if (parent.children?.length > 0) {
+          const arrow = document.createElement('span');
+          arrow.className = 'cascader-arrow';
+          arrow.textContent = '›';
+          row.appendChild(arrow);
+        }
+
+        row.addEventListener('click', () => {
+          activeCascaderParent = parent.label;
+          renderFilters();
+        });
+        leftCol.appendChild(row);
+      });
+
+      const activeParentObj = filteredParents.find((p) => p.label === activeCascaderParent);
+      const children = (activeParentObj?.children || []).filter(
+        (ch) => !q || ch.toLowerCase().includes(q) || activeParentObj.label.toLowerCase().includes(q)
+      );
+
+      if (children.length === 0) {
+        rightCol.innerHTML =
+          '<div style="padding:10px;font-size:11px;color:#828288;">Pilih kategori di kiri</div>';
+      } else {
+        children.forEach((childLabel) => {
+          const fullPath = `${activeParentObj.label} > ${childLabel}`;
+          const row = document.createElement('label');
+          row.className = 'cascader-row';
+
+          const cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.checked = currentArr.includes(fullPath);
+          cb.addEventListener('change', async () => {
+            const arr = Array.isArray(selectedFilters[group.id]) ? [...selectedFilters[group.id]] : [];
+            const idx = arr.indexOf(fullPath);
+            if (cb.checked && idx < 0) arr.push(fullPath);
+            else if (!cb.checked && idx >= 0) arr.splice(idx, 1);
+            selectedFilters[group.id] = arr;
+            await saveSelectedFilters(selectedFilters);
+            renderFilters();
+          });
+
+          const lbl = document.createElement('span');
+          lbl.className = 'cascader-row-label';
+          lbl.textContent = childLabel;
+
+          row.appendChild(cb);
+          row.appendChild(lbl);
+          rightCol.appendChild(row);
+        });
+      }
+
+      cols.appendChild(leftCol);
+      cols.appendChild(rightCol);
+      box.appendChild(cols);
+      wrap.appendChild(box);
+      groupsContainer.appendChild(wrap);
+      return;
+    }
+
+    const optRow = document.createElement('div');
+    optRow.className = 'chip-row';
+
+    group.options.forEach((opt) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip-btn';
+      chip.textContent = opt;
+
+      const currentVal = selectedFilters[group.id];
+      const isSelected =
+        group.type === 'multi' || group.type === 'toggle'
+          ? Array.isArray(currentVal) && currentVal.includes(opt)
+          : currentVal === opt;
+      if (isSelected) chip.classList.add('active');
+
+      chip.addEventListener('click', async () => {
         if (group.type === 'multi' || group.type === 'toggle') {
           const arr = Array.isArray(selectedFilters[group.id]) ? [...selectedFilters[group.id]] : [];
-          const idx = arr.indexOf(optLabel);
+          const idx = arr.indexOf(opt);
           if (idx >= 0) arr.splice(idx, 1);
-          else arr.push(optLabel);
+          else arr.push(opt);
           selectedFilters[group.id] = arr;
         } else {
-          selectedFilters[group.id] = currentVal === optLabel ? 'Semua' : optLabel;
+          selectedFilters[group.id] = currentVal === opt ? null : opt;
         }
         await saveSelectedFilters(selectedFilters);
-        countActiveFilters();
         renderFilters();
       });
 
-      optsWrap.appendChild(btn);
+      optRow.appendChild(chip);
     });
 
-    card.appendChild(optsWrap);
-    container.appendChild(card);
+    wrap.appendChild(optRow);
+    groupsContainer.appendChild(wrap);
   });
-
-  countActiveFilters();
 }
 
-let reviewCreators = [];
-let reviewSearchQuery = '';
+/* ==================== DATABASE POOL ==================== */
+async function refreshDatabaseUi() {
+  creatorDatabase = await getCreatorDatabase();
+  const pending = creatorDatabase.filter((c) => c.status === 'pending');
+  const sent = creatorDatabase.filter((c) => c.status === 'sent');
+  const failed = creatorDatabase.filter((c) => c.status === 'failed');
 
-function updateReviewHeaderCount() {
-  const selectedCount = reviewCreators.filter((c) => c.selected !== false).length;
-  $('reviewHeaderTitle').textContent = `Review Affiliator (${selectedCount} / ${reviewCreators.length})`;
-  $('btnConfirmSend').textContent = `2. Kirim Campaign (${selectedCount})`;
-  $('btnConfirmSend').disabled = !isSessionValid || selectedCount === 0;
+  $('dbCountPending').textContent = String(pending.length);
+  $('dbCountSent').textContent = String(sent.length);
+  $('dbCountFailed').textContent = String(failed.length);
+  $('dbPendingBadge').textContent = String(pending.length);
+
+  // Update Step 1 shortcut if pending creators exist
+  const shortcutRow = $('jumpToStep2Row');
+  if (pending.length > 0) {
+    $('pendingShortcutCount').textContent = String(pending.length);
+    shortcutRow.classList.remove('hidden');
+  } else {
+    shortcutRow.classList.add('hidden');
+  }
+
+  renderDatabaseList();
 }
 
-function renderReviewList() {
-  const listEl = $('reviewCreatorList');
+function renderDatabaseList() {
+  const listEl = $('databaseList');
   listEl.innerHTML = '';
 
-  const filtered = reviewCreators
+  const q = dbSearchQuery.toLowerCase();
+  const filtered = creatorDatabase
     .map((c, idx) => ({ ...c, _idx: idx }))
+    .filter((c) => c.status === activeDbTab)
     .filter((c) => {
-      if (!reviewSearchQuery) return true;
-      const q = reviewSearchQuery.toLowerCase();
+      if (!q) return true;
       return (
         (c.username || '').toLowerCase().includes(q) ||
-        (c.display_name || '').toLowerCase().includes(q)
+        (c.display_name || '').toLowerCase().includes(q) ||
+        (c.creator_id || '').toLowerCase().includes(q)
       );
     });
 
+  const isPendingTab = activeDbTab === 'pending';
+  const isFailedTab = activeDbTab === 'failed';
+  const allowSelection = isPendingTab || isFailedTab;
+
+  $('dbSelectControls').classList.toggle('hidden', !allowSelection);
+  $('dbStickyCta').classList.toggle('hidden', !allowSelection);
+
+  const selectedReadyCount = creatorDatabase.filter(
+    (c) => (c.status === 'pending' || c.status === 'failed') && c.status === activeDbTab && c.selected !== false
+  ).length;
+  $('dbSelectedCount').textContent = String(selectedReadyCount);
+
   if (filtered.length === 0) {
-    listEl.innerHTML = '<div style="font-size:11px;color:#6b7280;text-align:center;padding:12px;">Tidak ada affiliator yang cocok.</div>';
-    updateReviewHeaderCount();
+    const emptyMsg =
+      activeDbTab === 'pending'
+        ? 'Belum ada affiliator siap kirim. Lakukan Crawling di Step 1.'
+        : activeDbTab === 'sent'
+        ? 'Belum ada affiliator yang terkirim.'
+        : 'Tidak ada data gagal.';
+    listEl.innerHTML = `<div class="card" style="text-align:center;color:#828288;font-size:12px;">${emptyMsg}</div>`;
     return;
   }
 
   filtered.forEach((c) => {
-    const label = document.createElement('label');
-    label.className = 'review-item';
-    label.setAttribute('role', 'listitem');
-    const checked = c.selected !== false;
-    label.innerHTML = `
-      <input type="checkbox" ${checked ? 'checked' : ''} />
-      <div class="review-item-info">
-        <div class="review-item-name">${c.display_name || c.username || 'Kreator'}</div>
-        <div class="review-item-handle">${c.username ? '@' + c.username.replace(/^@/, '') : '-'} • ID: ${c.creator_id || '-'}</div>
-      </div>
-    `;
-    label.querySelector('input').addEventListener('change', (e) => {
-      reviewCreators[c._idx].selected = e.target.checked;
-      updateReviewHeaderCount();
-    });
-    listEl.appendChild(label);
-  });
+    const row = document.createElement(allowSelection ? 'label' : 'div');
+    row.className = 'db-item';
+    row.setAttribute('role', 'listitem');
 
-  updateReviewHeaderCount();
+    const handleText = c.username ? `@${c.username.replace(/^@/, '')}` : '-';
+    const idText = c.creator_id ? `ID: ${c.creator_id}` : 'ID: -';
+    let subText = `${handleText} • ${idText}`;
+    if (c.status === 'sent') {
+      const timeStr = c.sentAt
+        ? new Date(c.sentAt).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+        : '';
+      subText = `${handleText} • ${c.lastTemplateName || 'Terkirim'}${timeStr ? ` • ${timeStr}` : ''}`;
+    } else if (c.status === 'failed' && c.lastReason) {
+      subText = `${handleText} • ${c.lastReason}`;
+    }
+
+    const tagLabel = c.status === 'pending' ? 'Siap Kirim' : c.status === 'sent' ? 'Terkirim' : 'Gagal';
+
+    row.innerHTML = `
+      ${allowSelection ? `<input type="checkbox" ${c.selected !== false ? 'checked' : ''} />` : ''}
+      <div class="db-item-info">
+        <div class="db-item-name">${c.display_name || c.username || 'Kreator'}</div>
+        <div class="db-item-meta">${subText}</div>
+      </div>
+      <span class="db-status-tag ${c.status}">${tagLabel}</span>
+    `;
+
+    if (allowSelection) {
+      row.querySelector('input').addEventListener('change', async (e) => {
+        creatorDatabase[c._idx].selected = e.target.checked;
+        await saveCreatorDatabase(creatorDatabase);
+        const count = creatorDatabase.filter(
+          (item) => item.status === activeDbTab && item.selected !== false
+        ).length;
+        $('dbSelectedCount').textContent = String(count);
+      });
+    }
+
+    listEl.appendChild(row);
+  });
 }
 
-function updateActionButtons(state) {
-  const status = state?.status || CAMPAIGN_STATUS.IDLE;
-  const isRunning = status === CAMPAIGN_STATUS.SCRAPING || status === CAMPAIGN_STATUS.SENDING;
+/* ==================== WIZARD STEPPER & CAMPAIGN STATE ==================== */
+function renderStep2Preview() {
+  const activeTargets = step2Targets.filter((c) => c.selected !== false);
+  $('step2TargetCount').textContent = String(activeTargets.length);
+
+  const previewEl = $('step2TargetPreview');
+  previewEl.innerHTML = '';
+  activeTargets.slice(0, 6).forEach((c) => {
+    const pill = document.createElement('span');
+    pill.className = 'target-pill';
+    pill.textContent = c.username ? `@${c.username.replace(/^@/, '')}` : c.display_name;
+    previewEl.appendChild(pill);
+  });
+  if (activeTargets.length > 6) {
+    const more = document.createElement('span');
+    more.className = 'target-pill';
+    more.textContent = `+${activeTargets.length - 6} lainnya`;
+    previewEl.appendChild(more);
+  }
+}
+
+function setStepperVisual(activeStep) {
+  const navs = [$('stepNav1'), $('stepNav2'), $('stepNav3')];
+  const lines = [$('stepLine1'), $('stepLine2')];
+
+  navs.forEach((nav, idx) => {
+    const stepNum = idx + 1;
+    nav.classList.remove('active', 'done');
+    if (stepNum < activeStep) nav.classList.add('done');
+    else if (stepNum === activeStep) nav.classList.add('active');
+  });
+
+  lines.forEach((line, idx) => {
+    line.classList.toggle('done', idx + 1 < activeStep);
+  });
+
+  $('wizardStep1').classList.toggle('hidden', activeStep !== 1);
+  $('wizardStep2').classList.toggle('hidden', activeStep !== 2);
+  $('wizardStep3').classList.toggle('hidden', activeStep !== 3);
+}
+
+function renderCampaignState(state) {
+  const status = state.status || CAMPAIGN_STATUS.IDLE;
+  const isScraping = status === CAMPAIGN_STATUS.SCRAPING;
   const isReviewing = status === CAMPAIGN_STATUS.REVIEWING;
+  const isSending = status === CAMPAIGN_STATUS.SENDING;
   const isPaused =
     status === CAMPAIGN_STATUS.PAUSED_USER ||
     status === CAMPAIGN_STATUS.PAUSED_AUTH ||
     status === CAMPAIGN_STATUS.PAUSED_RATE_LIMIT;
+  const isFinished =
+    status === CAMPAIGN_STATUS.COMPLETED || status === CAMPAIGN_STATUS.ABORTED;
 
-  $('reviewListCard').classList.toggle('hidden', !isReviewing);
-  $('campaignConfigCard').classList.toggle('hidden', isReviewing);
-
-  $('btnStartCampaign').classList.toggle('hidden', isRunning || isPaused || isReviewing);
-  $('btnStartCampaign').disabled = !isSessionValid;
-  $('btnSearchFromFilter').disabled = !isSessionValid || isRunning;
-  $('btnSearchFromFilter').textContent = !isSessionValid
-    ? 'Login Seller Dulu untuk Cari Affiliator'
-    : isRunning
-      ? 'Sedang Memproses...'
-      : 'Cari List Affiliator dari Filter Ini';
-  $('btnRefreshFilters').disabled = !isSessionValid || isRunning;
-  $('btnClearReview').classList.toggle('hidden', !isReviewing);
-  $('btnConfirmSend').classList.toggle('hidden', !isReviewing);
-  $('btnPauseCampaign').classList.toggle('hidden', !isRunning);
-  $('btnResumeCampaign').classList.toggle('hidden', !isPaused);
-  $('btnStopCampaign').classList.toggle('hidden', !isRunning && !isPaused);
-}
-
-function renderCampaignState(state) {
-  if (!state) return;
-  $('progressPhase').textContent = state.phase || 'Siap Broadcast ke Chat IM';
-  $('progressStatusTag').textContent = state.status || 'IDLE';
-  $('progressActivity').textContent = state.activity || 'Pilih Master Template & batas kreator, lalu cari affiliator.';
-
-  const total = state.totalTarget || 0;
-  const current = state.currentIndex || 0;
-  const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
-
-  $('progressBarFill').style.width = `${pct}%`;
-  $('progressBarWrap').setAttribute('aria-valuenow', String(pct));
-  $('statProgress').textContent = `${current} / ${total} Kreator`;
-  $('statSent').textContent = String(state.sentCount || 0);
-  $('statFailed').textContent = String(state.failedCount || 0);
-
-  if (state.status === CAMPAIGN_STATUS.REVIEWING) {
-    const incoming = state.scrapedCreators || [];
-    if (reviewCreators.length !== incoming.length) {
-      reviewCreators = incoming.map((c) => ({ ...c, selected: c.selected !== false }));
-      renderReviewList();
+  let activeStep = 1;
+  if (isSending || isPaused || (isFinished && (state.sentCount > 0 || state.failedCount > 0))) {
+    activeStep = 3;
+    manualWizardStep = null;
+  } else if (manualWizardStep === 1 || manualWizardStep === 2) {
+    activeStep = manualWizardStep;
+  } else if (isReviewing) {
+    activeStep = 2;
+    if (step2Targets.length === 0 && Array.isArray(state.scrapedCreators)) {
+      step2Targets = state.scrapedCreators.map((c) => ({ ...c, selected: c.selected !== false }));
     }
-  } else {
-    reviewCreators = [];
   }
 
-  updateActionButtons(state);
+  setStepperVisual(activeStep);
+
+  // Step 1 Crawling UI
+  $('crawlingProgressCard').classList.toggle('hidden', !isScraping);
+  $('btnStopCrawling').classList.toggle('hidden', !isScraping);
+  $('btnStartCampaign').classList.toggle('hidden', isScraping);
+  if (isScraping) {
+    const target = state.maxLimit || 100;
+    const count = state.totalTarget || 0;
+    const pct = Math.min(100, Math.round((count / target) * 100));
+    $('crawlPctText').textContent = `${pct}%`;
+    $('crawlActivityText').textContent = state.activity || 'Menarik data kreator...';
+    $('crawlProgressBar').style.width = `${pct}%`;
+  }
+
+  // Step 2 Target Preview
+  if (activeStep === 2) {
+    if (step2Targets.length === 0 && Array.isArray(state.scrapedCreators)) {
+      step2Targets = state.scrapedCreators.map((c) => ({ ...c, selected: c.selected !== false }));
+    }
+    renderStep2Preview();
+  }
+
+  // Step 3 Sending UI
+  if (activeStep === 3) {
+    const badge = $('statusBadge');
+    badge.textContent = status;
+    badge.className = 'badge-pill';
+    if (status === CAMPAIGN_STATUS.COMPLETED) badge.classList.add('success');
+    if (status === CAMPAIGN_STATUS.ABORTED || isPaused) badge.classList.add('danger');
+
+    const total = state.totalTarget || 0;
+    const current = state.currentIndex || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+
+    $('progressPhase').textContent = state.phase || 'Mengirim Pesan Broadcast';
+    $('progressActivity').textContent = state.activity || '';
+    $('progressPctText').textContent = `${pct}%`;
+    $('progressBar').style.width = `${pct}%`;
+    $('statProcessed').textContent = `${current} / ${total}`;
+    $('statSent').textContent = String(state.sentCount || 0);
+    $('statFailed').textContent = String(state.failedCount || 0);
+
+    $('btnPauseCampaign').classList.toggle('hidden', !isSending);
+    $('btnStopCampaign').classList.toggle('hidden', !isSending && !isPaused);
+    $('btnResumeCampaign').classList.toggle('hidden', !isPaused);
+    $('btnNewCampaignAfterDone').classList.toggle('hidden', !isFinished);
+  }
 }
 
-async function renderHistory() {
-  const reports = await getReports();
-  const listEl = $('historyList');
-  listEl.innerHTML = '';
-
-  if (!reports.length) {
-    listEl.innerHTML = '<div class="card" style="color:#6b7280;text-align:center;">Belum ada riwayat kampanye.</div>';
-    return;
-  }
-
-  reports.forEach((r) => {
-    const item = document.createElement('div');
-    item.className = 'history-item';
-    const dateStr = r.startedAt ? new Date(r.startedAt).toLocaleString('id-ID') : '-';
-    item.innerHTML = `
-      <div>
-        <strong>${r.templateName || 'Broadcast'}</strong>
-        <div style="font-size:11px;color:#6b7280;">${dateStr}</div>
-        <div style="font-size:11px;margin-top:3px;">
-          <span class="text-green">Berhasil: ${r.sentCount}</span> &middot;
-          <span class="text-red">Gagal: ${r.failedCount}</span> / ${r.totalTarget}
-        </div>
-      </div>
-      <button type="button" class="btn btn-sm btn-soft-pill" style="flex:0 0 auto;">Laporan</button>
-    `;
-    item.querySelector('button').addEventListener('click', () => {
-      chrome.tabs.create({
-        url: chrome.runtime.getURL(`src/report/report.html?id=${r.id}`),
-      });
-    });
-    listEl.appendChild(item);
-  });
+/* ==================== CONFIG & HISTORY ==================== */
+function updateStep2ConfigSummary(settings) {
+  const minS = ((settings.minDelayMs ?? 4000) / 1000).toFixed(1);
+  const maxS = ((settings.maxDelayMs ?? 8500) / 1000).toFixed(1);
+  const limit = settings.windowLimit ?? 100;
+  const hrs = settings.windowCooldownHours ?? 2;
+  $('step2ConfigSummary').textContent = `Jeda ${minS}–${maxS} dtk • Kuota ${limit} / ${hrs} jam`;
 }
 
 function validateDelayInputs() {
   const minVal = Number($('inputMinDelay').value);
   const maxVal = Number($('inputMaxDelay').value);
   const errEl = $('delayError');
-  if (minVal > maxVal) {
-    errEl.textContent = 'Jeda minimal tidak boleh lebih besar dari jeda maksimal.';
+  if (Number.isNaN(minVal) || Number.isNaN(maxVal) || minVal < 1 || maxVal < minVal) {
+    errEl.textContent = 'Jeda minimal ≥ 1 detik dan Jeda Maksimal ≥ Jeda Minimal.';
     errEl.classList.remove('hidden');
     return false;
   }
@@ -386,21 +646,70 @@ function validateDelayInputs() {
   return true;
 }
 
+async function renderHistory() {
+  const reports = await getReports();
+  $('historyCountLabel').textContent = `${reports.length} Kampanye`;
+  const container = $('historyList');
+  container.innerHTML = '';
+
+  if (reports.length === 0) {
+    container.innerHTML =
+      '<div class="card" style="text-align:center;color:#828288;font-size:12px;">Belum ada riwayat kampanye.</div>';
+    return;
+  }
+
+  reports.forEach((r) => {
+    const item = document.createElement('div');
+    item.className = 'history-item';
+    const dt = r.startedAt ? new Date(r.startedAt).toLocaleString('id-ID') : '-';
+    item.innerHTML = `
+      <div class="row-between">
+        <span class="history-item-title">${r.templateName || 'Kampanye'}</span>
+        <span class="link-btn">Buka Laporan</span>
+      </div>
+      <div class="history-item-meta">${dt} • Target: ${r.totalTarget} • Berhasil: ${r.sentCount} • Gagal: ${r.failedCount}</div>
+    `;
+    item.addEventListener('click', () => {
+      chrome.tabs.create({ url: chrome.runtime.getURL(`src/report/report.html?id=${r.id}`) });
+    });
+    container.appendChild(item);
+  });
+}
+
+/* ==================== EVENTS ==================== */
 function bindEvents() {
-  $('btnCloseToast').addEventListener('click', () => {
-    $('inlineToast').classList.add('hidden');
-  });
-
-  $('btnOpenLogin').addEventListener('click', () => {
-    chrome.tabs.create({ url: LOGIN_URL });
-  });
-
+  $('btnCloseToast').addEventListener('click', () => $('inlineToast').classList.add('hidden'));
+  $('btnOpenLogin').addEventListener('click', () => chrome.tabs.create({ url: LOGIN_URL }));
   $('btnRecheckSession').addEventListener('click', refreshSession);
 
-  $('selectCampaignTemplate').addEventListener('change', async (e) => {
-    activeTemplateId = e.target.value;
-    await setActiveTemplateId(activeTemplateId);
-    renderTemplateControls();
+  $('btnToggleFilterDrawer').addEventListener('click', () => {
+    const drawer = $('filterDrawer');
+    drawer.classList.toggle('hidden');
+    $('btnToggleFilterDrawer').textContent = drawer.classList.contains('hidden')
+      ? 'Atur Filter'
+      : 'Tutup Filter';
+  });
+
+  $('btnSyncFilters').addEventListener('click', async () => {
+    $('btnSyncFilters').disabled = true;
+    $('btnSyncFilters').textContent = 'Menyinkronkan...';
+    const res = await sendBg(MESSAGE_TYPES.SYNC_FILTERS);
+    $('btnSyncFilters').disabled = false;
+    $('btnSyncFilters').textContent = 'Refresh Filter';
+    if (!res?.success) {
+      showToast(res?.error || 'Gagal menyinkronkan filter.');
+      return;
+    }
+    filterSchema = res.schema;
+    renderFilters();
+    showToast('Filter berhasil disinkronkan.', 'success');
+  });
+
+  $('btnResetFilters').addEventListener('click', async () => {
+    selectedFilters = {};
+    await saveSelectedFilters({});
+    renderFilters();
+    showToast('Filter direset.', 'success');
   });
 
   document.querySelectorAll('[data-limit]').forEach((btn) => {
@@ -409,33 +718,16 @@ function bindEvents() {
     });
   });
 
-  $('inputMinDelay').addEventListener('blur', validateDelayInputs);
-  $('inputMaxDelay').addEventListener('blur', validateDelayInputs);
-
-  const triggerScrapePreview = async () => {
+  // Step 1: Crawling
+  $('btnStartCampaign').addEventListener('click', async () => {
     await refreshSession();
     if (!isSessionValid) {
-      showToast('Sesi Seller Center belum aktif. Silakan login terlebih dahulu.');
+      showToast('Sesi Seller Center belum aktif.');
       return;
     }
-    if (!validateDelayInputs()) return;
-    const maxLimit = Number($('inputMaxLimit').value) || 100;
-    const minDelayMs = Math.max(500, Number($('inputMinDelay').value) * 1000);
-    const maxDelayMs = Math.max(minDelayMs, Number($('inputMaxDelay').value) * 1000);
-    const windowLimit = Math.max(1, Number($('inputWindowLimit').value) || 100);
-    const windowCooldownHours = Math.max(0.5, Number($('inputWindowCooldownHours').value) || 2);
-    const consecutiveFailLimit = Math.max(1, Number($('inputConsecutiveFailLimit').value) || 5);
-
-    await saveSettings({
-      maxLimit,
-      minDelayMs,
-      maxDelayMs,
-      windowLimit,
-      windowCooldownHours,
-      consecutiveFailLimit,
-    });
-
-    switchToTab('kampanye');
+    const maxLimit = Math.max(1, Number($('inputMaxLimit').value) || 100);
+    await saveSettings({ maxLimit });
+    manualWizardStep = null;
 
     const res = await sendBg(MESSAGE_TYPES.SCRAPE_PREVIEW, {
       templateId: activeTemplateId,
@@ -444,194 +736,235 @@ function bindEvents() {
     });
 
     if (!res?.success) {
-      showToast(res?.error || 'Gagal mencari affiliator.');
+      showToast(res?.error || 'Gagal crawling affiliator.');
       return;
     }
+    await refreshDatabaseUi();
+    step2Targets = creatorDatabase.filter((c) => c.status === 'pending' && c.selected !== false);
+    if (step2Targets.length > 0) {
+      manualWizardStep = 2;
+    }
     renderCampaignState(res.state);
-  };
+  });
 
-  $('btnStartCampaign').addEventListener('click', triggerScrapePreview);
-  $('btnSearchFromFilter').addEventListener('click', triggerScrapePreview);
+  $('btnStopCrawling').addEventListener('click', async () => {
+    const res = await sendBg(MESSAGE_TYPES.STOP_CAMPAIGN);
+    manualWizardStep = 1;
+    if (res?.state) renderCampaignState(res.state);
+  });
+
+  $('btnJumpToStep2').addEventListener('click', async () => {
+    await refreshDatabaseUi();
+    step2Targets = creatorDatabase.filter((c) => c.status === 'pending' && c.selected !== false);
+    if (step2Targets.length === 0) {
+      step2Targets = creatorDatabase.filter((c) => c.status === 'pending');
+    }
+    manualWizardStep = 2;
+    renderCampaignState(await getCampaignState());
+  });
+
+  // Step 2: Select Template & Send
+  $('selectCampaignTemplate').addEventListener('change', async (e) => {
+    activeTemplateId = e.target.value;
+    await setActiveTemplateId(activeTemplateId);
+    renderTemplateControls();
+  });
+
+  $('btnEditTargetsInDb').addEventListener('click', () => switchToTab('database'));
+  $('btnGoToConfigTab').addEventListener('click', () => switchToTab('config'));
+  $('btnBackToStep1').addEventListener('click', () => {
+    manualWizardStep = 1;
+    getCampaignState().then(renderCampaignState);
+  });
 
   $('btnConfirmSend').addEventListener('click', async () => {
     const res = await sendBg(MESSAGE_TYPES.CONFIRM_AND_SEND, {
       templateId: activeTemplateId,
-      creators: reviewCreators,
+      creators: step2Targets,
     });
     if (!res?.success) {
-      showToast(res?.error || 'Gagal memulai pengiriman.');
+      showToast(res?.error || 'Gagal memulai broadcast.');
       return;
     }
+    manualWizardStep = null;
     renderCampaignState(res.state);
   });
 
-  $('btnClearReview').addEventListener('click', async () => {
-    const res = await sendBg(MESSAGE_TYPES.CLEAR_PREVIEW);
-    reviewCreators = [];
-    if (res?.state) renderCampaignState(res.state);
-  });
-
-  const handleResetData = async () => {
-    const res = await sendBg(MESSAGE_TYPES.RESET_DATA);
-    reviewCreators = [];
-    if (!res?.success) {
-      showToast(res?.error || 'Gagal mereset data.');
-      return;
-    }
-    if (res?.state) renderCampaignState(res.state);
-    await renderHistory();
-    const limit = Number($('inputWindowLimit').value) || 100;
-    $('windowQuotaText').textContent = `0 / ${limit}`;
-    showToast('Data kampanye, daftar affiliator & riwayat berhasil direset.', 'success');
-  };
-
-  $('btnResetCampaign').addEventListener('click', handleResetData);
-  $('btnResetAllData').addEventListener('click', handleResetData);
-
-  $('btnSelectAllReview').addEventListener('click', () => {
-    reviewCreators = reviewCreators.map((c) => ({ ...c, selected: true }));
-    renderReviewList();
-  });
-
-  $('btnDeselectAllReview').addEventListener('click', () => {
-    reviewCreators = reviewCreators.map((c) => ({ ...c, selected: false }));
-    renderReviewList();
-  });
-
-  $('inputReviewSearch').addEventListener('input', (e) => {
-    reviewSearchQuery = e.target.value.trim();
-    renderReviewList();
-  });
-
+  // Step 3 Controls
   $('btnPauseCampaign').addEventListener('click', async () => {
     const res = await sendBg(MESSAGE_TYPES.PAUSE_CAMPAIGN);
     if (res?.state) renderCampaignState(res.state);
   });
-
   $('btnResumeCampaign').addEventListener('click', async () => {
     const res = await sendBg(MESSAGE_TYPES.RESUME_CAMPAIGN);
-    if (!res?.success) showToast(res?.error || 'Gagal melanjutkan.');
-    if (res?.state) renderCampaignState(res.state);
+    if (!res?.success) {
+      showToast(res?.error || 'Gagal melanjutkan.');
+      return;
+    }
+    renderCampaignState(res.state);
   });
-
   $('btnStopCampaign').addEventListener('click', async () => {
     const res = await sendBg(MESSAGE_TYPES.STOP_CAMPAIGN);
     if (res?.state) renderCampaignState(res.state);
   });
+  $('btnNewCampaignAfterDone').addEventListener('click', async () => {
+    await sendBg(MESSAGE_TYPES.CLEAR_PREVIEW);
+    manualWizardStep = 1;
+    await refreshDatabaseUi();
+    renderCampaignState(await getCampaignState());
+  });
 
-  $('btnRefreshFilters').addEventListener('click', async () => {
-    $('btnRefreshFilters').disabled = true;
-    $('btnRefreshFilters').textContent = 'Menyinkronkan...';
-    const res = await sendBg(MESSAGE_TYPES.SYNC_FILTERS);
-    $('btnRefreshFilters').disabled = false;
-    $('btnRefreshFilters').textContent = 'Refresh Filter';
+  // Database Tab
+  document.querySelectorAll('[data-db-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeDbTab = btn.dataset.dbTab;
+      document.querySelectorAll('[data-db-tab]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+      renderDatabaseList();
+    });
+  });
 
-    if (!res?.success) {
-      showToast(res?.error || 'Gagal menyinkronkan filter.');
+  $('inputDbSearch').addEventListener('input', (e) => {
+    dbSearchQuery = e.target.value || '';
+    renderDatabaseList();
+  });
+
+  $('btnDbSelectAll').addEventListener('click', async () => {
+    creatorDatabase = creatorDatabase.map((c) =>
+      c.status === activeDbTab ? { ...c, selected: true } : c
+    );
+    await saveCreatorDatabase(creatorDatabase);
+    renderDatabaseList();
+  });
+
+  $('btnDbDeselectAll').addEventListener('click', async () => {
+    creatorDatabase = creatorDatabase.map((c) =>
+      c.status === activeDbTab ? { ...c, selected: false } : c
+    );
+    await saveCreatorDatabase(creatorDatabase);
+    renderDatabaseList();
+  });
+
+  $('btnResetDatabase').addEventListener('click', async () => {
+    const res = await sendBg(MESSAGE_TYPES.RESET_DATABASE);
+    await refreshDatabaseUi();
+    step2Targets = [];
+    if (res?.state) renderCampaignState(res.state);
+    showToast('Database affiliator dibersihkan.', 'success');
+  });
+
+  $('btnUseSelectedInStep2').addEventListener('click', async () => {
+    const chosen = creatorDatabase.filter(
+      (c) => c.status === activeDbTab && c.selected !== false
+    );
+    if (chosen.length === 0) {
+      showToast('Pilih minimal 1 affiliator terlebih dahulu.');
       return;
     }
-    filterSchema = res.schema;
-    renderFilters();
-    showToast('Filter berhasil disinkronkan dari Seller Center.', 'success');
+    step2Targets = chosen.map((c) => ({ ...c, selected: true }));
+    manualWizardStep = 2;
+    switchToTab('kampanye');
+    renderCampaignState(await getCampaignState());
   });
 
-  $('btnResetFilters').addEventListener('click', async () => {
-    selectedFilters = {};
-    await saveSelectedFilters(selectedFilters);
-    renderFilters();
-    showToast('Semua filter direset.', 'success');
-  });
+  // Template Tab
+  $('btnNewTemplate').addEventListener('click', () => loadTemplateIntoEditor(null));
 
-  document.querySelectorAll('.var-chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
+  document.querySelectorAll('.var-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
       const ta = $('inputTemplateContent');
-      const pos = ta.selectionStart || ta.value.length;
-      ta.value = ta.value.slice(0, pos) + btn.dataset.var + ta.value.slice(pos);
+      const v = chip.dataset.var;
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      ta.value = ta.value.slice(0, start) + v + ta.value.slice(end);
       ta.focus();
     });
   });
 
-  $('btnQuickNewTemplate').addEventListener('click', () => {
-    switchToTab('template');
-    $('btnNewTemplate').click();
-  });
-
-  $('btnNewTemplate').addEventListener('click', () => {
-    editingTemplateId = null;
-    $('editorTitle').textContent = 'Template Baru';
-    $('inputTemplateName').value = '';
-    $('inputTemplateContent').value = '';
-    $('inputTemplateName').focus();
-  });
-
   $('btnSaveTemplate').addEventListener('click', async () => {
     const name = $('inputTemplateName').value.trim();
-    const content = $('inputTemplateContent').value;
-    const validation = validateTemplate({ name, content });
-    if (!validation.valid) {
-      showToast(validation.errors.join(' '));
+    const content = $('inputTemplateContent').value.trim();
+    const check = validateTemplate({ name, content });
+    if (!check.valid) {
+      showToast(check.error);
       return;
     }
-
+    const now = Date.now();
     if (editingTemplateId) {
       templates = templates.map((t) =>
-        t.id === editingTemplateId ? { ...t, name, content, updatedAt: Date.now() } : t
+        t.id === editingTemplateId ? { ...t, name, content, updatedAt: now } : t
       );
+      activeTemplateId = editingTemplateId;
     } else {
-      const newTpl = {
-        id: `tpl_${Date.now()}`,
-        name,
-        content,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
+      const newTpl = { id: `tpl_${now}`, name, content, createdAt: now, updatedAt: now };
       templates.push(newTpl);
-      editingTemplateId = newTpl.id;
       activeTemplateId = newTpl.id;
-      await setActiveTemplateId(activeTemplateId);
+      editingTemplateId = newTpl.id;
     }
-
     await saveTemplates(templates);
+    await setActiveTemplateId(activeTemplateId);
     renderTemplateControls();
-    showToast('Master Template berhasil disimpan.', 'success');
-  });
-
-  $('btnDuplicateTemplate').addEventListener('click', async () => {
-    const src = templates.find((t) => t.id === editingTemplateId);
-    if (!src) return;
-    const copy = {
-      ...src,
-      id: `tpl_${Date.now()}`,
-      name: `${src.name} (Salinan)`,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    templates.push(copy);
-    editingTemplateId = copy.id;
-    await saveTemplates(templates);
-    loadTemplateIntoEditor(copy);
-    renderTemplateControls();
-    showToast('Template berhasil diduplikasi.', 'success');
+    showToast('Template disimpan.', 'success');
   });
 
   $('btnDeleteTemplate').addEventListener('click', async () => {
-    if (templates.length <= 1) {
-      showToast('Minimal harus ada 1 Master Template.');
-      return;
-    }
+    if (templates.length <= 1 || !editingTemplateId) return;
     templates = templates.filter((t) => t.id !== editingTemplateId);
-    editingTemplateId = templates[0].id;
-    if (!templates.some((t) => t.id === activeTemplateId)) {
-      activeTemplateId = templates[0].id;
-      await setActiveTemplateId(activeTemplateId);
-    }
+    activeTemplateId = templates[0].id;
     await saveTemplates(templates);
+    await setActiveTemplateId(activeTemplateId);
     loadTemplateIntoEditor(templates[0]);
     renderTemplateControls();
     showToast('Template dihapus.', 'success');
   });
+
+  // Config Tab (Unified Master Config)
+  $('inputMinDelay').addEventListener('blur', validateDelayInputs);
+  $('inputMaxDelay').addEventListener('blur', validateDelayInputs);
+
+  $('btnSaveMasterConfig').addEventListener('click', async () => {
+    if (!validateDelayInputs()) return;
+    const minDelayMs = Math.max(500, Number($('inputMinDelay').value) * 1000);
+    const maxDelayMs = Math.max(minDelayMs, Number($('inputMaxDelay').value) * 1000);
+    const batchSize = Math.max(5, Number($('inputBatchSize').value) || 20);
+    const batchCooldownMs = Math.max(5, Number($('inputBatchCooldown').value) || 35) * 1000;
+    const windowLimit = Math.max(1, Number($('inputWindowLimit').value) || 100);
+    const windowCooldownHours = Math.max(0.5, Number($('inputWindowCooldownHours').value) || 2);
+    const consecutiveFailLimit = Math.max(1, Number($('inputConsecutiveFailLimit').value) || 5);
+    const skipAlreadySent = $('chkSkipAlreadySent').checked;
+    const useProfileFallback = $('chkUseProfileFallback').checked;
+
+    const updated = await saveSettings({
+      minDelayMs,
+      maxDelayMs,
+      batchSize,
+      batchCooldownMinMs: batchCooldownMs,
+      batchCooldownMaxMs: batchCooldownMs + 10000,
+      windowLimit,
+      windowCooldownHours,
+      consecutiveFailLimit,
+      skipAlreadySent,
+      useProfileFallback,
+    });
+    updateStep2ConfigSummary(updated);
+    showToast('Master Config disimpan.', 'success');
+  });
+
+  $('btnResetAllData').addEventListener('click', async () => {
+    const res = await sendBg(MESSAGE_TYPES.RESET_DATA);
+    step2Targets = [];
+    manualWizardStep = 1;
+    await refreshDatabaseUi();
+    await renderHistory();
+    if (res?.state) renderCampaignState(res.state);
+    const limit = Number($('inputWindowLimit').value) || 100;
+    $('windowQuotaText').textContent = `0 / ${limit}`;
+    showToast('Semua data, database & riwayat direset.', 'success');
+  });
 }
 
+/* ==================== INIT ==================== */
 async function init() {
   initNavTabs();
   bindEvents();
@@ -646,30 +979,38 @@ async function init() {
   selectedFilters = await getSelectedFilters();
   renderFilters();
 
-  const settings = await getSettings();
+  const settings = { ...DEFAULT_SETTINGS, ...(await getSettings()) };
   $('inputMaxLimit').value = settings.maxLimit;
   $('inputMinDelay').value = (settings.minDelayMs / 1000).toFixed(1);
   $('inputMaxDelay').value = (settings.maxDelayMs / 1000).toFixed(1);
+  $('inputBatchSize').value = settings.batchSize ?? 20;
+  $('inputBatchCooldown').value = Math.round((settings.batchCooldownMinMs ?? 35000) / 1000);
   $('inputWindowLimit').value = settings.windowLimit ?? 100;
   $('inputWindowCooldownHours').value = settings.windowCooldownHours ?? 2;
   $('inputConsecutiveFailLimit').value = settings.consecutiveFailLimit ?? 5;
+  $('chkSkipAlreadySent').checked = settings.skipAlreadySent !== false;
+  $('chkUseProfileFallback').checked = settings.useProfileFallback !== false;
+  updateStep2ConfigSummary(settings);
 
   const refreshQuotaUi = async () => {
     const cooldownHours = Number($('inputWindowCooldownHours').value) || settings.windowCooldownHours || 2;
     const limit = Number($('inputWindowLimit').value) || settings.windowLimit || 100;
     const quota = await getWindowQuota(cooldownHours);
-    const resetInfo = quota.sent > 0 ? ` • Reset ${formatRemainingCooldown(quota.remainingCooldownMs)}` : '';
-    $('windowQuotaText').textContent = `${quota.sent} / ${limit}${resetInfo}`;
+    $('windowQuotaText').textContent = `${quota.sent} / ${limit}`;
   };
   await refreshQuotaUi();
 
   await refreshSession();
+  await refreshDatabaseUi();
   renderCampaignState(await getCampaignState());
 
   setInterval(async () => {
     const state = await getCampaignState();
     renderCampaignState(state);
     await refreshQuotaUi();
+    if (state.status === CAMPAIGN_STATUS.SENDING || state.status === CAMPAIGN_STATUS.SCRAPING) {
+      await refreshDatabaseUi();
+    }
   }, 1000);
 }
 
