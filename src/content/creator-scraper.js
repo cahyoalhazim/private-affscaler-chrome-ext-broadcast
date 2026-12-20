@@ -111,6 +111,7 @@
     for (const item of level1Items) {
       const parentLabel = stripCountSuffix(item.textContent);
       if (!parentLabel) continue;
+      item.scrollIntoView({ block: 'nearest' });
       item.click();
       await sleep(160);
 

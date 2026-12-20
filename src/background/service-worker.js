@@ -30,6 +30,8 @@ import {
 import { renderTemplate } from '../shared/template-engine.js';
 
 let isLoopRunning = false;
+let isFilterSyncRunning = false;
+const FILTER_SYNC_TTL_MS = 24 * 60 * 60 * 1000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const randomBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
@@ -97,7 +99,7 @@ async function sendMessageToTab(tabId, message, retries = 3, fallbackFiles = nul
       const msg = err?.message || '';
       if (
         fallbackFiles &&
-        i === 0 &&
+        i < retries - 1 &&
         (msg.includes('Receiving end does not exist') || msg.includes('Could not establish connection'))
       ) {
         try {
@@ -222,41 +224,68 @@ async function checkSellerSession() {
 }
 
 async function syncDynamicFilters() {
-  const session = await checkSellerSession();
-  if (!session.loggedIn) {
-    throw new Error('Silakan login ke Tokopedia / TikTok Shop Seller Center terlebih dahulu.');
+  if (isFilterSyncRunning) {
+    return await getFilterSchema();
   }
+  isFilterSyncRunning = true;
+  try {
+    const session = await checkSellerSession();
+    if (!session.loggedIn) {
+      throw new Error('Silakan login ke Tokopedia / TikTok Shop Seller Center terlebih dahulu.');
+    }
 
-  const tabs = await chrome.tabs.query({ url: `${SELLER_ORIGIN}/affiliate/creator*` });
-  let targetTab = tabs[0];
-  let createdTempTab = false;
+    const tabs = await chrome.tabs.query({ url: `${SELLER_ORIGIN}/affiliate/creator*` });
+    let targetTab = tabs[0];
+    let createdTempTab = false;
 
-  if (!targetTab) {
-    targetTab = await chrome.tabs.create({ url: CREATOR_FIND_URL, active: false });
-    createdTempTab = true;
-    await waitForTabLoad(targetTab.id);
-    await sleep(1500);
+    if (!targetTab) {
+      const url = buildCreatorFindUrl(session.shopId, session.shopRegion || 'ID');
+      targetTab = await chrome.tabs.create({ url, active: false });
+      createdTempTab = true;
+      await waitForTabLoad(targetTab.id);
+      await sleep(1500);
+    }
+
+    try {
+      const response = await sendMessageToTab(
+        targetTab.id,
+        { type: MESSAGE_TYPES.EXTRACT_FILTERS },
+        3,
+        ['src/content/overlay.js', 'src/content/creator-scraper.js']
+      );
+
+      if (!response || !response.success) {
+        throw new Error(response?.error || 'Gagal mengekstrak filter dari halaman Temukan Kreator.');
+      }
+
+      await saveFilterSchema(response.schema);
+      return response.schema;
+    } finally {
+      if (createdTempTab && targetTab?.id) {
+        try {
+          await chrome.tabs.remove(targetTab.id);
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  } finally {
+    isFilterSyncRunning = false;
+  }
+}
+
+async function maybeAutoSyncFilters() {
+  const currentSchema = await getFilterSchema();
+  const ageMs = currentSchema?.syncedAt ? Date.now() - currentSchema.syncedAt : Infinity;
+  if (currentSchema?.source === 'dom_live' && ageMs < FILTER_SYNC_TTL_MS) {
+    return { updated: false, schema: currentSchema };
   }
 
   try {
-    const response = await sendMessageToTab(targetTab.id, {
-      type: MESSAGE_TYPES.EXTRACT_FILTERS,
-    });
-
-    if (!response || !response.success) {
-      throw new Error(response?.error || 'Gagal mengekstrak filter dari halaman Temukan Kreator.');
-    }
-
-    await saveFilterSchema(response.schema);
-    return response.schema;
-  } finally {
-    if (createdTempTab && targetTab?.id) {
-      try {
-        await chrome.tabs.remove(targetTab.id);
-      } catch {
-        // Ignore
-      }
-    }
+    const freshSchema = await syncDynamicFilters();
+    return { updated: true, schema: freshSchema };
+  } catch {
+    return { updated: false, schema: currentSchema };
   }
 }
 
@@ -958,6 +987,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case MESSAGE_TYPES.SYNC_FILTERS: {
         const schema = await syncDynamicFilters();
         sendResponse({ success: true, schema });
+        break;
+      }
+
+      case MESSAGE_TYPES.AUTO_SYNC_FILTERS: {
+        const result = await maybeAutoSyncFilters();
+        sendResponse({ success: true, ...result });
         break;
       }
 

@@ -625,11 +625,12 @@ function renderCampaignState(state) {
 }
 
 /* ==================== CONFIG & HISTORY ==================== */
-function updateStep2ConfigSummary(settings) {
-  const minS = ((settings.minDelayMs ?? 4000) / 1000).toFixed(1);
-  const maxS = ((settings.maxDelayMs ?? 8500) / 1000).toFixed(1);
-  const limit = settings.windowLimit ?? 100;
-  const hrs = settings.windowCooldownHours ?? 2;
+function updateStep2ConfigSummary(settings = {}) {
+  const s = settings || {};
+  const minS = ((s.minDelayMs ?? 4000) / 1000).toFixed(1);
+  const maxS = ((s.maxDelayMs ?? 8500) / 1000).toFixed(1);
+  const limit = s.windowLimit ?? 100;
+  const hrs = s.windowCooldownHours ?? 2;
   $('step2ConfigSummary').textContent = `Jeda ${minS}–${maxS} dtk • Kuota ${limit} / ${hrs} jam`;
 }
 
@@ -1001,6 +1002,16 @@ async function init() {
   await refreshQuotaUi();
 
   await refreshSession();
+  if (isSessionValid) {
+    sendBg(MESSAGE_TYPES.AUTO_SYNC_FILTERS)
+      .then((res) => {
+        if (res?.updated && res?.schema) {
+          filterSchema = res.schema;
+          renderFilters();
+        }
+      })
+      .catch(() => {});
+  }
   await refreshDatabaseUi();
   renderCampaignState(await getCampaignState());
 

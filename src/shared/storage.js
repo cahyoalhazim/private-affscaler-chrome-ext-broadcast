@@ -54,7 +54,13 @@ export async function setActiveTemplateId(id) {
 }
 
 export async function getFilterSchema() {
-  return await getFromStorage(STORAGE_KEYS.FILTER_SCHEMA, DEFAULT_FILTER_SCHEMA);
+  const saved = await getFromStorage(STORAGE_KEYS.FILTER_SCHEMA, null);
+  const kreatorTab = saved?.tabs?.find((t) => t.id === 'kreator');
+  const catGroup = kreatorTab?.groups?.find((g) => g.id === 'kategori_produk');
+  if (!saved || !catGroup || (catGroup.options || []).length < 20) {
+    return DEFAULT_FILTER_SCHEMA;
+  }
+  return saved;
 }
 
 export async function saveFilterSchema(schema) {
@@ -75,7 +81,10 @@ export async function getSettings() {
 }
 
 export async function saveSettings(settings) {
-  await setInStorage(STORAGE_KEYS.SETTINGS, { ...DEFAULT_SETTINGS, ...settings });
+  const current = await getSettings();
+  const merged = { ...DEFAULT_SETTINGS, ...current, ...settings };
+  await setInStorage(STORAGE_KEYS.SETTINGS, merged);
+  return merged;
 }
 
 export function createInitialCampaignState() {
