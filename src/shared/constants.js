@@ -77,6 +77,7 @@ export const NOTIFICATION_SOUNDS = [
 export const DEFAULT_SETTINGS = {
   maxLimit: 100,
   windowLimit: 100,
+  windowCooldownMinutes: 120,
   windowCooldownHours: 2,
   consecutiveFailLimit: 5,
   minDelayMs: 4000,

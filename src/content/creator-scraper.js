@@ -1,6 +1,10 @@
 (function () {
-  if (window.__AFFSCALER_SCRAPER_LOADED__) return;
+  const currentExtId = typeof chrome !== 'undefined' && chrome.runtime?.id ? chrome.runtime.id : 'affscaler';
+  if (window.__AFFSCALER_SCRAPER_LOADED__ && window.__AFFSCALER_SCRAPER_EXT_ID__ === currentExtId) {
+    return;
+  }
   window.__AFFSCALER_SCRAPER_LOADED__ = true;
+  window.__AFFSCALER_SCRAPER_EXT_ID__ = currentExtId;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const yieldFast = () =>
@@ -116,57 +120,68 @@
     );
   }
 
-  function closeOpenPopovers(triggerBtn = null) {
+  function isInsideSidebar(el) {
+    return Boolean(
+      el?.closest(
+        'aside, nav, [role="complementary"], [aria-label*="Sidebar" i], [class*="sidebar" i]'
+      )
+    );
+  }
+
+  function getVisiblePopovers(selector = '[role="menu"], [role="listbox"]') {
+    return Array.from(document.querySelectorAll(selector)).filter(
+      (el) => !isInsideSidebar(el) && isVisible(el)
+    );
+  }
+
+  function closeOpenPopovers(triggerBtn = null, openedEl = null) {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
-    if (
-      triggerBtn &&
-      (document.querySelector('[role="menu"]') || document.querySelector('[role="listbox"]'))
-    ) {
-      const anyVisible =
-        Array.from(document.querySelectorAll('[role="menu"], [role="listbox"]')).some(isVisible);
-      if (anyVisible) {
-        triggerBtn.click();
-      }
+    if (triggerBtn && openedEl && isVisible(openedEl)) {
+      triggerBtn.click();
+    } else if (triggerBtn && getVisiblePopovers().length > 0) {
+      triggerBtn.click();
     }
     const form = findFilterForm();
     form?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    document.body?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    document.body?.click();
+    form?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   }
 
-  async function waitForPopover(timeoutMs = 350) {
+  async function waitForNewPopover(beforeSet, timeoutMs = 450) {
+    const findNew = () => getVisiblePopovers().find((el) => !beforeSet.has(el)) || null;
+    const immediate = findNew();
+    if (immediate) return immediate;
+
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-      const hasPopover = Array.from(
-        document.querySelectorAll('[role="menu"], [role="listbox"]')
-      ).some(isVisible);
-      if (hasPopover) return true;
-      await sleep(40);
+      await sleep(50);
+      const found = findNew();
+      if (found) return found;
     }
-    return false;
+    return null;
   }
 
-  async function extractCascaderFromOpenPopover() {
-    const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
-    if (menus.length === 0) return null;
+  async function extractCascaderFromMenu(level1Menu) {
+    if (!level1Menu || isInsideSidebar(level1Menu)) return null;
 
-    const level1Items = Array.from(menus[0].querySelectorAll('[role="menuitem"]'));
+    const level1Items = Array.from(level1Menu.querySelectorAll('[role="menuitem"]'));
+    if (level1Items.length === 0) return null;
+
     const options = [];
-
     for (const item of level1Items) {
       const parentLabel = stripCountSuffix(item.textContent);
       if (!parentLabel) continue;
       item.scrollIntoView({ block: 'nearest' });
       item.click();
       await yieldFast();
-      await yieldFast();
 
-      let updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
-      if (!updatedMenus[1]) {
-        await sleep(80);
-        updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
+      let allMenus = getVisiblePopovers('[role="menu"]');
+      let level2Menu = allMenus.find((m) => m !== level1Menu) || null;
+      if (!level2Menu) {
+        await sleep(60);
+        allMenus = getVisiblePopovers('[role="menu"]');
+        level2Menu = allMenus.find((m) => m !== level1Menu) || null;
       }
-      const level2Menu = updatedMenus[1];
+
       const children = level2Menu
         ? Array.from(level2Menu.querySelectorAll('[role="menuitem"]'))
             .map((ch) => stripCountSuffix(ch.textContent))
@@ -186,15 +201,21 @@
    * Dynamically extracts filter tabs, dropdowns, and cascading options from Seller Center.
    */
   async function extractDynamicFilters() {
-    await sleep(600);
+    // Wait up to 6s for filter tabs (Kreator, Pengikut, Performa) to mount
+    let tabCandidates = [];
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 6000) {
+      tabCandidates = Array.from(
+        document.querySelectorAll('[role="radio"], [role="tab"], button')
+      ).filter((el) => {
+        const txt = normalizeText(el.textContent);
+        return ['Kreator', 'Pengikut', 'Performa'].includes(txt);
+      });
+      if (tabCandidates.length >= 3) break;
+      await sleep(300);
+    }
 
     const tabs = [];
-    const tabCandidates = Array.from(
-      document.querySelectorAll('[role="radio"], [role="tab"], button')
-    ).filter((el) => {
-      const txt = normalizeText(el.textContent);
-      return ['Kreator', 'Pengikut', 'Performa'].includes(txt);
-    });
 
     const seenTabLabels = new Set();
     let tabStep = 0;
@@ -229,43 +250,57 @@
         const label = normalizeText(trigger.textContent);
         if (!label || label.length > 60) continue;
 
-        trigger.click();
-        await waitForPopover(350);
+        let openedEl = null;
+        try {
+          const beforePopovers = new Set(getVisiblePopovers());
+          trigger.click();
+          openedEl = await waitForNewPopover(beforePopovers, 450);
 
-        const cascaderOpts = await extractCascaderFromOpenPopover();
-        if (cascaderOpts) {
-          groups.push({
-            id: slugify(label),
-            label,
-            type: 'cascader',
-            options: cascaderOpts,
-          });
-          closeOpenPopovers(trigger);
-          await yieldFast();
-          continue;
-        }
-
-        const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(isVisible);
-        if (listbox) {
-          const isRadio = Boolean(listbox.querySelector('[role="radio"]'));
-          const optEls = Array.from(
-            listbox.querySelectorAll('[role="radio"], [role="option"], [role="checkbox"], label')
-          );
-          const options = Array.from(
-            new Set(optEls.map((o) => normalizeText(o.textContent)).filter((t) => t && t.length < 60))
-          );
-          if (options.length > 0) {
-            groups.push({
-              id: slugify(label),
-              label,
-              type: isRadio ? 'single' : 'multi',
-              options,
-            });
+          if (!openedEl) {
+            closeOpenPopovers(trigger);
+            continue;
           }
-        }
 
-        closeOpenPopovers(trigger);
-        await yieldFast();
+          if (openedEl.getAttribute('role') === 'menu') {
+            const cascaderOpts = await extractCascaderFromMenu(openedEl);
+            if (cascaderOpts) {
+              groups.push({
+                id: slugify(label),
+                label,
+                type: 'cascader',
+                options: cascaderOpts,
+              });
+            }
+            closeOpenPopovers(trigger, openedEl);
+            await yieldFast();
+            continue;
+          }
+
+          if (openedEl.getAttribute('role') === 'listbox') {
+            const isRadio = Boolean(openedEl.querySelector('[role="radio"]'));
+            const optEls = Array.from(
+              openedEl.querySelectorAll('[role="radio"], [role="option"], [role="checkbox"], label')
+            );
+            const options = Array.from(
+              new Set(
+                optEls.map((o) => normalizeText(o.textContent)).filter((t) => t && t.length < 60)
+              )
+            );
+            if (options.length > 0) {
+              groups.push({
+                id: slugify(label),
+                label,
+                type: isRadio ? 'single' : 'multi',
+                options,
+              });
+            }
+          }
+
+          closeOpenPopovers(trigger, openedEl);
+          await yieldFast();
+        } catch {
+          closeOpenPopovers(trigger, openedEl);
+        }
       }
 
       // Inline quick checkboxes (e.g., Star Creator, Tidak diundang dalam 90 hari terakhir)
@@ -325,7 +360,7 @@
       const parentName = parts[0];
       const childName = parts[1] || null;
 
-      const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
+      const menus = getVisiblePopovers('[role="menu"]');
       if (menus.length === 0) break;
 
       const parentItem = Array.from(menus[0].querySelectorAll('[role="menuitem"]')).find(
@@ -341,7 +376,7 @@
       } else {
         parentItem.click();
         await sleep(260);
-        const updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
+        const updatedMenus = getVisiblePopovers('[role="menu"]');
         const childMenu = updatedMenus[1];
         if (childMenu) {
           const childItem = Array.from(childMenu.querySelectorAll('[role="menuitem"]')).find(
@@ -501,7 +536,7 @@
         if (triggerBtn) {
           triggerBtn.click();
           await sleep(300);
-          const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(isVisible);
+          const listbox = getVisiblePopovers('[role="listbox"]')[0];
           if (listbox) {
             for (const targetLabel of targetLabels) {
               const opt = Array.from(
@@ -612,15 +647,19 @@
   }
 
   function findScrollContainer() {
+    const known = document.querySelector('#scroll-container');
+    if (known && known.scrollHeight > known.clientHeight + 5) {
+      return known;
+    }
+
     const firstRow = getCreatorRowElements()[0];
     if (firstRow) {
       let parent = firstRow.parentElement;
       while (parent && parent !== document.body) {
         const style = window.getComputedStyle(parent);
-        const overflowY = style.overflowY;
         if (
-          (overflowY === 'auto' || overflowY === 'scroll') &&
-          parent.scrollHeight > parent.clientHeight + 20
+          /(auto|scroll|overlay)/.test(style.overflowY) &&
+          parent.scrollHeight > parent.clientHeight + 5
         ) {
           return parent;
         }
@@ -629,9 +668,9 @@
     }
 
     const candidates = [
+      document.querySelector('[class*="scrollContainer"]'),
       document.querySelector('[class*="creator-list"]'),
       document.querySelector('.arco-table-body'),
-      document.querySelector('.arco-table-content-scroll'),
       document.querySelector('main'),
       document.scrollingElement || document.documentElement,
     ].filter(Boolean);
@@ -714,10 +753,20 @@
         if (collected.length >= maxLimit) break;
       }
 
+      const scroller = findScrollContainer();
+      const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const step = randomBetween(500, 800);
+
       try {
         await chrome.runtime.sendMessage({
           type: 'SCRAPE_PROGRESS',
-          payload: { count: collected.length },
+          payload: {
+            count: collected.length,
+            scrollTop: Math.round(scroller.scrollTop || 0),
+            maxScrollTop: Math.round(maxScrollTop),
+            scrollerId: scroller.id || scroller.tagName,
+            hidden: Boolean(document.hidden),
+          },
         });
       } catch {
         // Ignore transient messaging errors
@@ -726,11 +775,11 @@
       if (collected.length >= maxLimit) break;
       if (lastApiHasMore === false && interceptedCreators.length === 0) break;
 
-      const isTableLoading = Boolean(
-        document.querySelector(
+      const isTableLoading = Array.from(
+        document.querySelectorAll(
           'main [class*="spin"], main [class*="loading"], .arco-spin-dot, .core-spin'
         )
-      );
+      ).some(isVisible);
 
       if (addedInPass === 0) {
         if (!isTableLoading) {
@@ -740,35 +789,33 @@
         staleScrolls = 0;
       }
 
-      const scroller = findScrollContainer();
-      const scrollStep = randomBetween(900, 1400);
-      const docEl = document.scrollingElement || document.documentElement;
+      // Primary: request next page via intercepted AJAX fetch (works even when tab is occluded/bg)
+      if (lastApiHasMore === true && interceptedCreators.length === 0) {
+        window.postMessage({ source: 'AFFSCALER_FETCH_NEXT_PAGE' }, window.location.origin);
+        await sleep(randomBetween(1300, 2200));
+        continue;
+      }
 
-      scroller.scrollBy(0, scrollStep);
-      if (docEl !== scroller) docEl.scrollBy(0, scrollStep);
-      window.scrollBy(0, scrollStep);
-
-      if (addedInPass === 0) {
-        // Re-trigger IntersectionObserver / scroll sentinel at the bottom of the list
-        scroller.scrollBy(0, -220);
-        if (docEl !== scroller) docEl.scrollBy(0, -220);
-        await sleep(150);
-
-        const rows = getCreatorRowElements();
-        const lastRow = rows[rows.length - 1];
-        if (lastRow) {
-          lastRow.scrollIntoView({ block: 'end' });
-        }
-        scroller.scrollTop = scroller.scrollHeight;
-        if (docEl !== scroller) docEl.scrollTop = docEl.scrollHeight;
-
-        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
-        window.dispatchEvent(new Event('scroll'));
-        await sleep(randomBetween(1600, 2400));
+      // Fallback: natural scrolling inside #scroll-container
+      if (scroller.scrollTop < maxScrollTop - 80) {
+        const nextTop = Math.min(maxScrollTop - 40, scroller.scrollTop + step);
+        scroller.scrollTo(0, nextTop);
+        scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: step, bubbles: true, cancelable: true }));
+        scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
+        await sleep(randomBetween(600, 1000));
       } else {
-        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
-        window.dispatchEvent(new Event('scroll'));
-        await sleep(randomBetween(1000, 1700));
+        if (addedInPass === 0) {
+          if (lastApiHasMore !== false) {
+            window.postMessage({ source: 'AFFSCALER_FETCH_NEXT_PAGE' }, window.location.origin);
+          }
+          scroller.scrollTo(0, Math.max(0, maxScrollTop - 260));
+          scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
+          await sleep(200);
+        }
+        scroller.scrollTo(0, maxScrollTop);
+        scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 400, bubbles: true, cancelable: true }));
+        scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
+        await sleep(randomBetween(1800, 2800));
       }
     }
 

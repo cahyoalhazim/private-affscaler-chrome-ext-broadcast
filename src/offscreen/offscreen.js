@@ -40,7 +40,8 @@ async function playChime(soundFile = 'src/offscreen/sounds/tamatlah-sudah.mp3') 
     const audio = new Audio(audioUrl);
     audio.volume = 0.9;
     await audio.play();
-  } catch {
+  } catch (err) {
+    console.warn('Gagal memutar MP3, fallback ke chime:', soundFile, err);
     await playFallbackChime();
   }
 }

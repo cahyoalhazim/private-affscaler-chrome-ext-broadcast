@@ -5,6 +5,7 @@ import {
   CAMPAIGN_STATUS,
   MESSAGE_TYPES,
   NOTIFICATION_SOUNDS,
+  DEFAULT_FILTER_SCHEMA,
 } from '../shared/constants.js';
 import {
   getCampaignState,
@@ -37,6 +38,11 @@ const FILTER_SYNC_TTL_MS = 24 * 60 * 60 * 1000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const randomBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+const getCooldownHours = (settings) => {
+  const mins = Number(settings?.windowCooldownMinutes);
+  if (Number.isFinite(mins) && mins > 0) return mins / 60;
+  return settings?.windowCooldownHours ?? 2;
+};
 
 function buildCreatorFindUrl(shopId, shopRegion = 'ID') {
   const url = new URL(CREATOR_FIND_URL);
@@ -95,6 +101,10 @@ async function waitForTabLoad(tabId, timeoutMs = 45000) {
 
 async function sendMessageToTab(tabId, message, retries = 4, fallbackFiles = null) {
   for (let i = 0; i < retries; i++) {
+    const alive = await isTabAlive(tabId);
+    if (!alive) {
+      throw new Error('Tab kerja ditutup sebelum proses selesai.');
+    }
     try {
       return await chrome.tabs.sendMessage(tabId, message);
     } catch (err) {
@@ -225,6 +235,34 @@ async function checkSellerSession() {
   }
 }
 
+function mergeSyncedSchemaWithDefaults(liveSchema) {
+  if (!liveSchema || !Array.isArray(liveSchema.tabs)) return DEFAULT_FILTER_SCHEMA;
+
+  const mergedTabs = liveSchema.tabs.map((liveTab) => {
+    const defTab = DEFAULT_FILTER_SCHEMA.tabs.find((t) => t.id === liveTab.id);
+    if (!defTab) return liveTab;
+
+    const liveGroupIds = new Set((liveTab.groups || []).map((g) => g.id));
+    const missingGroups = (defTab.groups || []).filter((g) => !liveGroupIds.has(g.id));
+    return {
+      ...liveTab,
+      groups: [...(liveTab.groups || []), ...missingGroups],
+    };
+  });
+
+  const mergedTabIds = new Set(mergedTabs.map((t) => t.id));
+  for (const defTab of DEFAULT_FILTER_SCHEMA.tabs) {
+    if (!mergedTabIds.has(defTab.id)) {
+      mergedTabs.push(defTab);
+    }
+  }
+
+  return {
+    ...liveSchema,
+    tabs: mergedTabs,
+  };
+}
+
 async function syncDynamicFilters() {
   if (activeFilterSyncPromise) {
     return await activeFilterSyncPromise;
@@ -247,7 +285,8 @@ async function syncDynamicFilters() {
     const canSetSyncState =
       prevState.status === CAMPAIGN_STATUS.IDLE ||
       prevState.status === CAMPAIGN_STATUS.COMPLETED ||
-      prevState.status === CAMPAIGN_STATUS.ABORTED;
+      prevState.status === CAMPAIGN_STATUS.ABORTED ||
+      prevState.status === CAMPAIGN_STATUS.SYNCING_FILTERS;
 
     try {
       const session = await checkSellerSession();
@@ -300,8 +339,9 @@ async function syncDynamicFilters() {
         throw new Error(response?.error || 'Gagal mengekstrak filter dari halaman Temukan Kreator.');
       }
 
-      await saveFilterSchema(response.schema);
-      return response.schema;
+      const mergedSchema = mergeSyncedSchemaWithDefaults(response.schema);
+      await saveFilterSchema(mergedSchema);
+      return mergedSchema;
     } finally {
       clearInterval(syncKeepAlive);
       if (targetTab?.id) {
@@ -442,6 +482,46 @@ async function finishCampaign(finalStatus, reasonText = '') {
   return report;
 }
 
+async function handleCaptchaOrLimit(tabId, state, reasonText) {
+  state.status = CAMPAIGN_STATUS.PAUSED_RATE_LIMIT;
+  state.activity =
+    reasonText ||
+    'Verifikasi / CAPTCHA terdeteksi. Silakan selesaikan secara manual di tab yang dibuka lalu klik Lanjutkan.';
+  await saveCampaignState(state);
+  // Unlock/hide our overlay so the user can interact with the CAPTCHA directly
+  await hideWorkerOverlay(tabId);
+
+  try {
+    await chrome.action.setBadgeText({ text: 'CAPT' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#f7b009' });
+  } catch {
+    // Ignore badge error
+  }
+
+  // Bring the tab & its window into focus so the user sees the CAPTCHA immediately
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (tab?.windowId) {
+      await chrome.windows.update(tab.windowId, { focused: true });
+    }
+    await chrome.tabs.update(tabId, { active: true });
+  } catch {
+    // Ignore focus error
+  }
+
+  try {
+    chrome.notifications.create(`affscaler_captcha_${Date.now()}`, {
+      type: 'basic',
+      iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+      title: 'Verifikasi / CAPTCHA Terdeteksi',
+      message: state.activity,
+      priority: 2,
+    });
+  } catch {
+    // Ignore notification error
+  }
+}
+
 async function runSendingLoop() {
   if (isLoopRunning) return;
   isLoopRunning = true;
@@ -501,12 +581,13 @@ async function runSendingLoop() {
         return;
       }
 
-      const cooldownHours = settings.windowCooldownHours ?? 2;
+      const cooldownHours = getCooldownHours(settings);
+      const cooldownMins = Math.round(cooldownHours * 60);
       const windowQuota = await getWindowQuota(cooldownHours);
       if (isWindowQuotaReached(windowQuota, settings.windowLimit)) {
         const waitStr = formatRemainingCooldown(windowQuota.remainingCooldownMs);
         state.status = CAMPAIGN_STATUS.PAUSED_RATE_LIMIT;
-        state.activity = `Kuota ${settings.windowLimit} pesan/${cooldownHours} jam tercapai. Cooldown tersisa ${waitStr}.`;
+        state.activity = `Kuota ${settings.windowLimit} pesan/${cooldownMins} menit tercapai. Cooldown tersisa ${waitStr}.`;
         await saveCampaignState(state);
         await updateWorkerOverlay(state.workerTabId, state);
         chrome.notifications.create(`affscaler_quota_${Date.now()}`, {
@@ -586,17 +667,7 @@ async function runSendingLoop() {
       }
 
       if (sendResult?.rateLimited) {
-        state.status = CAMPAIGN_STATUS.PAUSED_RATE_LIMIT;
-        state.activity = sendResult.reason || 'Rate-limit / verifikasi terdeteksi. Kampanye dijeda otomatis.';
-        await saveCampaignState(state);
-        await updateWorkerOverlay(state.workerTabId, state);
-        chrome.notifications.create(`affscaler_limit_${Date.now()}`, {
-          type: 'basic',
-          iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-          title: 'Kampanye Dijeda (Rate-Limit / Verifikasi)',
-          message: state.activity,
-          priority: 2,
-        });
+        await handleCaptchaOrLimit(state.workerTabId, state, sendResult.reason);
         isLoopRunning = false;
         return;
       }
@@ -643,7 +714,7 @@ async function runSendingLoop() {
       if (success) {
         state.sentCount += 1;
         consecutiveFailures = 0;
-        await incrementWindowQuota(1, settings.windowCooldownHours ?? 2);
+        await incrementWindowQuota(1, getCooldownHours(settings));
       } else {
         state.failedCount += 1;
         consecutiveFailures += 1;
@@ -767,12 +838,13 @@ async function scrapePreview(payload) {
   }
 
   const settings = await getSettings();
-  const cooldownHours = settings.windowCooldownHours ?? 2;
+  const cooldownHours = getCooldownHours(settings);
+  const cooldownMins = Math.round(cooldownHours * 60);
   const windowQuota = await getWindowQuota(cooldownHours);
   if (isWindowQuotaReached(windowQuota, settings.windowLimit)) {
     const waitStr = formatRemainingCooldown(windowQuota.remainingCooldownMs);
     throw new Error(
-      `Kuota ${windowQuota.sent}/${settings.windowLimit} pesan (${cooldownHours} jam) tercapai. Cooldown tersisa ${waitStr}.`
+      `Kuota ${windowQuota.sent}/${settings.windowLimit} pesan (${cooldownMins} menit) tercapai. Cooldown tersisa ${waitStr}.`
     );
   }
   // Wait until any active filter sync finishes and closes its tab before starting scraping
@@ -792,10 +864,31 @@ async function scrapePreview(payload) {
   await chrome.action.setBadgeBackgroundColor({ color: '#e64325' });
 
   const creatorFindUrl = buildCreatorFindUrl(session.shopId, session.shopRegion || 'ID');
-  const workerTab = await chrome.tabs.create({
-    url: creatorFindUrl,
-    active: false,
-  });
+  let workerTab = null;
+  try {
+    // Open in its own unfocused Chrome window so:
+    // 1. It does NOT steal focus from the user's active work window.
+    // 2. document.hidden stays false so IntersectionObserver & #scroll-container scroll run at full speed.
+    // 3. The user can glance at it anytime and the overlay prevents manual intervention.
+    const win = await chrome.windows.create({
+      url: creatorFindUrl,
+      focused: false,
+      type: 'popup',
+      width: 900,
+      height: 700,
+      left: 40,
+      top: 40,
+    });
+    workerTab = win?.tabs?.[0] || null;
+  } catch {
+    workerTab = null;
+  }
+  if (!workerTab) {
+    workerTab = await chrome.tabs.create({
+      url: creatorFindUrl,
+      active: false,
+    });
+  }
 
   const state = {
     ...createInitialCampaignState(),
@@ -817,6 +910,13 @@ async function scrapePreview(payload) {
 
   try {
     await waitForTabLoad(workerTab.id);
+    const loadedTab = await chrome.tabs.get(workerTab.id).catch(() => null);
+    if (loadedTab?.url && (loadedTab.url.includes('/account/login') || loadedTab.url.includes('/login'))) {
+      state.status = CAMPAIGN_STATUS.PAUSED_AUTH;
+      state.activity = 'Sesi login terputus saat membuka Temukan Kreator. Silakan login ulang.';
+      await saveCampaignState(state);
+      return state;
+    }
     await sleep(1500);
     await updateWorkerOverlay(workerTab.id, state);
 
@@ -843,6 +943,11 @@ async function scrapePreview(payload) {
       state.activity = 'Sesi login terputus saat scraping. Silakan login ulang.';
       await saveCampaignState(state);
       await updateWorkerOverlay(workerTab.id, state);
+      return state;
+    }
+
+    if (scrapeResponse?.rateLimited) {
+      await handleCaptchaOrLimit(workerTab.id, state, scrapeResponse.error);
       return state;
     }
 
@@ -939,12 +1044,13 @@ async function confirmAndSend(payload) {
   }
 
   const settings = await getSettings();
-  const cooldownHours = settings.windowCooldownHours ?? 2;
+  const cooldownHours = getCooldownHours(settings);
+  const cooldownMins = Math.round(cooldownHours * 60);
   const windowQuota = await getWindowQuota(cooldownHours);
   if (isWindowQuotaReached(windowQuota, settings.windowLimit)) {
     const waitStr = formatRemainingCooldown(windowQuota.remainingCooldownMs);
     throw new Error(
-      `Kuota ${windowQuota.sent}/${settings.windowLimit} pesan (${cooldownHours} jam) tercapai. Cooldown tersisa ${waitStr}.`
+      `Kuota ${windowQuota.sent}/${settings.windowLimit} pesan (${cooldownMins} menit) tercapai. Cooldown tersisa ${waitStr}.`
     );
   }
 
@@ -1183,10 +1289,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case MESSAGE_TYPES.SCRAPE_PROGRESS: {
         const state = await getCampaignState();
         if (state.status === CAMPAIGN_STATUS.SCRAPING) {
-          state.activity = `Memindai daftar kreator (${payload?.count || 0} / ${state.maxLimit})...`;
-          state.totalTarget = payload?.count || 0;
+          const count = payload?.count || 0;
+          const scrollInfo =
+            typeof payload?.maxScrollTop === 'number'
+              ? ` • ${payload.scrollerId || 'el'} ${payload.scrollTop}/${payload.maxScrollTop}${payload.hidden ? ' (bg)' : ''}`
+              : '';
+          state.activity = `Memindai daftar kreator (${count} / ${state.maxLimit})${scrollInfo}`;
+          state.totalTarget = count;
           await saveCampaignState(state);
-          await updateWorkerOverlay(state.workerTabId, state);
+          await updateWorkerOverlay(state.workerTabId, {
+            ...state,
+            currentIndex: count,
+            totalTarget: state.maxLimit || count,
+          });
         }
         sendResponse({ success: true });
         break;
@@ -1215,3 +1330,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   return true;
 });
+
+const FILTER_SYNC_ALARM = 'affscaler_filter_auto_sync';
+
+function getNextNoonTimestamp() {
+  const now = new Date();
+  const nextNoon = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    12,
+    0,
+    0,
+    0
+  );
+  if (nextNoon.getTime() <= now.getTime()) {
+    nextNoon.setDate(nextNoon.getDate() + 1);
+  }
+  return nextNoon.getTime();
+}
+
+function ensureFilterSyncAlarm() {
+  if (!chrome.alarms) return;
+  chrome.alarms.clear(FILTER_SYNC_ALARM, () => {
+    chrome.alarms.create(FILTER_SYNC_ALARM, {
+      when: getNextNoonTimestamp(),
+      periodInMinutes: 24 * 60,
+    });
+  });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  ensureFilterSyncAlarm();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureFilterSyncAlarm();
+});
+
+if (chrome.alarms) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm?.name === FILTER_SYNC_ALARM) {
+      maybeAutoSyncFilters().catch(() => {});
+    }
+  });
+}
+
+ensureFilterSyncAlarm();

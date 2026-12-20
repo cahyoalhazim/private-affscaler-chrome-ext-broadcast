@@ -22,7 +22,8 @@
     "tabs",
     "notifications",
     "scripting",
-    "offscreen"
+    "offscreen",
+    "alarms"
   ],
   "host_permissions": [
     "https://seller-id.tokopedia.com/*"

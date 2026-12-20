@@ -659,8 +659,8 @@ function updateStep2ConfigSummary(settings = {}) {
   const minS = ((s.minDelayMs ?? 4000) / 1000).toFixed(1);
   const maxS = ((s.maxDelayMs ?? 8500) / 1000).toFixed(1);
   const limit = s.windowLimit ?? 100;
-  const hrs = s.windowCooldownHours ?? 2;
-  $('step2ConfigSummary').textContent = `Jeda ${minS}–${maxS} dtk • Kuota ${limit} / ${hrs} jam`;
+  const mins = Math.round(s.windowCooldownMinutes ?? (s.windowCooldownHours ?? 2) * 60);
+  $('step2ConfigSummary').textContent = `Jeda ${minS}–${maxS} dtk • Kuota ${limit} / ${mins} mnt`;
 }
 
 function validateDelayInputs() {
@@ -725,7 +725,7 @@ function bindEvents() {
     $('btnSyncFilters').textContent = 'Menyinkronkan...';
     const res = await sendBg(MESSAGE_TYPES.SYNC_FILTERS);
     $('btnSyncFilters').disabled = false;
-    $('btnSyncFilters').textContent = 'Refresh Filter';
+    $('btnSyncFilters').textContent = 'Sync Filter';
     if (!res?.success) {
       showToast(res?.error || 'Gagal menyinkronkan filter.');
       return;
@@ -974,6 +974,14 @@ function bindEvents() {
   $('btnTestSound').addEventListener('click', () =>
     playSoundPreview($('selectNotificationSound').value)
   );
+  $('selectCrawlSound').addEventListener('change', async (e) => {
+    await saveSettings({ crawlNotificationSound: e.target.value });
+    showToast('Suara Step 2 (Crawling) disimpan.', 'success');
+  });
+  $('selectNotificationSound').addEventListener('change', async (e) => {
+    await saveSettings({ notificationSound: e.target.value });
+    showToast('Suara Step 3 (Broadcast) disimpan.', 'success');
+  });
 
   $('btnSaveMasterConfig').addEventListener('click', async () => {
     if (!validateDelayInputs()) return;
@@ -982,7 +990,11 @@ function bindEvents() {
     const batchSize = Math.max(5, Number($('inputBatchSize').value) || 20);
     const batchCooldownMs = Math.max(5, Number($('inputBatchCooldown').value) || 35) * 1000;
     const windowLimit = Math.max(1, Number($('inputWindowLimit').value) || 100);
-    const windowCooldownHours = Math.max(0.5, Number($('inputWindowCooldownHours').value) || 2);
+    const windowCooldownMinutes = Math.max(
+      1,
+      Number($('inputWindowCooldownMinutes').value) || 120
+    );
+    const windowCooldownHours = windowCooldownMinutes / 60;
     const consecutiveFailLimit = Math.max(1, Number($('inputConsecutiveFailLimit').value) || 5);
     const skipAlreadySent = $('chkSkipAlreadySent').checked;
     const useProfileFallback = $('chkUseProfileFallback').checked;
@@ -996,6 +1008,7 @@ function bindEvents() {
       batchCooldownMinMs: batchCooldownMs,
       batchCooldownMaxMs: batchCooldownMs + 10000,
       windowLimit,
+      windowCooldownMinutes,
       windowCooldownHours,
       consecutiveFailLimit,
       skipAlreadySent,
@@ -1042,7 +1055,9 @@ async function init() {
   $('inputBatchSize').value = settings.batchSize ?? 20;
   $('inputBatchCooldown').value = Math.round((settings.batchCooldownMinMs ?? 35000) / 1000);
   $('inputWindowLimit').value = settings.windowLimit ?? 100;
-  $('inputWindowCooldownHours').value = settings.windowCooldownHours ?? 2;
+  $('inputWindowCooldownMinutes').value = Math.round(
+    settings.windowCooldownMinutes ?? (settings.windowCooldownHours ?? 2) * 60
+  );
   $('inputConsecutiveFailLimit').value = settings.consecutiveFailLimit ?? 5;
   $('chkSkipAlreadySent').checked = settings.skipAlreadySent !== false;
   $('chkUseProfileFallback').checked = settings.useProfileFallback !== false;
@@ -1063,7 +1078,11 @@ async function init() {
   updateStep2ConfigSummary(settings);
 
   const refreshQuotaUi = async () => {
-    const cooldownHours = Number($('inputWindowCooldownHours').value) || settings.windowCooldownHours || 2;
+    const cooldownMins =
+      Number($('inputWindowCooldownMinutes').value) ||
+      settings.windowCooldownMinutes ||
+      (settings.windowCooldownHours || 2) * 60;
+    const cooldownHours = cooldownMins / 60;
     const limit = Number($('inputWindowLimit').value) || settings.windowLimit || 100;
     const quota = await getWindowQuota(cooldownHours);
     $('windowQuotaText').textContent = `${quota.sent} / ${limit}`;
@@ -1071,16 +1090,6 @@ async function init() {
   await refreshQuotaUi();
 
   await refreshSession();
-  if (isSessionValid) {
-    sendBg(MESSAGE_TYPES.AUTO_SYNC_FILTERS)
-      .then((res) => {
-        if (res?.updated && res?.schema) {
-          filterSchema = res.schema;
-          renderFilters();
-        }
-      })
-      .catch(() => {});
-  }
   await refreshDatabaseUi();
   renderCampaignState(await getCampaignState());
 

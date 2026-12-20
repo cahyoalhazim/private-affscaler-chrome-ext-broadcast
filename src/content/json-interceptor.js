@@ -7,6 +7,9 @@
   const CLEAR_BUFFER_SOURCE = 'AFFSCALER_CLEAR_INTERCEPTED';
 
   const buffer = [];
+  let lastFindRequest = null;
+  let lastNextPagination = null;
+  let isFetchingNextPage = false;
 
   function cleanStr(val) {
     if (typeof val === 'string') return val.trim();
@@ -211,6 +214,15 @@
           ? json.has_more
           : null;
 
+      if (
+        url &&
+        url.includes('marketplace/find') &&
+        json?.code === 0 &&
+        json?.next_pagination
+      ) {
+        lastNextPagination = json.next_pagination;
+      }
+
       const entry = { url, creators, hasMore, timestamp: Date.now() };
       buffer.push(entry);
       if (buffer.length > 50) buffer.shift();
@@ -270,8 +282,50 @@
           }
         }
       }
+    } else if (data.source === 'AFFSCALER_FETCH_NEXT_PAGE') {
+      if (
+        isFetchingNextPage ||
+        !lastFindRequest ||
+        !lastNextPagination ||
+        lastNextPagination.has_more === false
+      ) {
+        return;
+      }
+      isFetchingNextPage = true;
+      (async () => {
+        try {
+          const parsedBody = JSON.parse(lastFindRequest.body || '{}');
+          const prevPag = parsedBody.pagination || { page: 0, size: 12 };
+          const nextPage =
+            typeof lastNextPagination.next_page === 'number'
+              ? lastNextPagination.next_page
+              : (prevPag.page || 0) + 1;
+          parsedBody.pagination = {
+            ...prevPag,
+            page: nextPage,
+          };
+          if (lastNextPagination.search_key && !parsedBody.pagination.search_key) {
+            parsedBody.pagination.search_key = lastNextPagination.search_key;
+          }
+          if (typeof lastNextPagination.next_item_cursor === 'number') {
+            parsedBody.pagination.next_item_cursor = lastNextPagination.next_item_cursor;
+          }
+
+          await window.fetch(lastFindRequest.url, {
+            method: lastFindRequest.method || 'POST',
+            headers: lastFindRequest.headers || { 'content-type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify(parsedBody),
+          });
+        } catch {
+          // Ignore replay error; scroll fallback continues
+        } finally {
+          isFetchingNextPage = false;
+        }
+      })();
     } else if (data.source === CLEAR_BUFFER_SOURCE) {
       buffer.length = 0;
+      lastNextPagination = null;
     }
   });
 
@@ -279,6 +333,35 @@
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = async function (...args) {
+      try {
+        const reqUrl = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+        const reqInit = args[1] || {};
+        if (
+          reqUrl.includes('marketplace/find') &&
+          typeof reqInit.body === 'string' &&
+          (reqInit.method || 'GET').toUpperCase() === 'POST'
+        ) {
+          const cleanHeaders = {};
+          if (reqInit.headers && typeof reqInit.headers === 'object') {
+            if (typeof reqInit.headers.forEach === 'function') {
+              reqInit.headers.forEach((v, k) => {
+                cleanHeaders[k] = v;
+              });
+            } else {
+              Object.assign(cleanHeaders, reqInit.headers);
+            }
+          }
+          lastFindRequest = {
+            url: reqUrl,
+            method: 'POST',
+            headers: cleanHeaders,
+            body: reqInit.body,
+          };
+        }
+      } catch {
+        // Ignore capture error
+      }
+
       const response = await origFetch.apply(this, args);
       try {
         const reqUrl = typeof args[0] === 'string' ? args[0] : args[0]?.url || response.url;
@@ -299,16 +382,45 @@
     };
   }
 
-  // Hook XMLHttpRequest
+  // Hook XMLHttpRequest (used by axios / ByteDance SDKs)
   const origOpen = XMLHttpRequest.prototype.open;
+  const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
   const origSend = XMLHttpRequest.prototype.send;
 
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__affscalerMethod = (method || 'GET').toUpperCase();
     this.__affscalerUrl = typeof url === 'string' ? url : String(url || '');
+    this.__affscalerHeaders = {};
     return origOpen.apply(this, [method, url, ...rest]);
   };
 
+  XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+    if (this.__affscalerHeaders && name) {
+      this.__affscalerHeaders[name] = value;
+    }
+    return origSetHeader.apply(this, [name, value]);
+  };
+
   XMLHttpRequest.prototype.send = function (...args) {
+    try {
+      const body = args[0];
+      if (
+        this.__affscalerUrl &&
+        this.__affscalerUrl.includes('marketplace/find') &&
+        this.__affscalerMethod === 'POST' &&
+        typeof body === 'string'
+      ) {
+        lastFindRequest = {
+          url: this.__affscalerUrl,
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...(this.__affscalerHeaders || {}) },
+          body,
+        };
+      }
+    } catch {
+      // Ignore
+    }
+
     this.addEventListener('load', function () {
       try {
         const reqUrl = this.responseURL || this.__affscalerUrl;
