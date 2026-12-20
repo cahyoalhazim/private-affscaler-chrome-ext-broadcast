@@ -3,6 +3,7 @@ import {
   MESSAGE_TYPES,
   LOGIN_URL,
   DEFAULT_SETTINGS,
+  NOTIFICATION_SOUNDS,
 } from '../shared/constants.js';
 import {
   getTemplates,
@@ -952,6 +953,28 @@ function bindEvents() {
   $('inputMinDelay').addEventListener('blur', validateDelayInputs);
   $('inputMaxDelay').addEventListener('blur', validateDelayInputs);
 
+  let previewAudio = null;
+  const playSoundPreview = async (soundId) => {
+    const sound = NOTIFICATION_SOUNDS.find((s) => s.id === soundId) || NOTIFICATION_SOUNDS[0];
+    try {
+      if (previewAudio) {
+        previewAudio.pause();
+        previewAudio.currentTime = 0;
+      }
+      previewAudio = new Audio(chrome.runtime.getURL(sound.file));
+      previewAudio.volume = 0.9;
+      await previewAudio.play();
+    } catch {
+      showToast('Gagal memutar preview suara.');
+    }
+  };
+  $('btnTestCrawlSound').addEventListener('click', () =>
+    playSoundPreview($('selectCrawlSound').value)
+  );
+  $('btnTestSound').addEventListener('click', () =>
+    playSoundPreview($('selectNotificationSound').value)
+  );
+
   $('btnSaveMasterConfig').addEventListener('click', async () => {
     if (!validateDelayInputs()) return;
     const minDelayMs = Math.max(500, Number($('inputMinDelay').value) * 1000);
@@ -963,6 +986,8 @@ function bindEvents() {
     const consecutiveFailLimit = Math.max(1, Number($('inputConsecutiveFailLimit').value) || 5);
     const skipAlreadySent = $('chkSkipAlreadySent').checked;
     const useProfileFallback = $('chkUseProfileFallback').checked;
+    const crawlNotificationSound = $('selectCrawlSound').value || 'anime-wow';
+    const notificationSound = $('selectNotificationSound').value || 'tamatlah-sudah';
 
     const updated = await saveSettings({
       minDelayMs,
@@ -975,6 +1000,8 @@ function bindEvents() {
       consecutiveFailLimit,
       skipAlreadySent,
       useProfileFallback,
+      crawlNotificationSound,
+      notificationSound,
     });
     updateStep2ConfigSummary(updated);
     showToast('Master Config disimpan.', 'success');
@@ -1019,6 +1046,20 @@ async function init() {
   $('inputConsecutiveFailLimit').value = settings.consecutiveFailLimit ?? 5;
   $('chkSkipAlreadySent').checked = settings.skipAlreadySent !== false;
   $('chkUseProfileFallback').checked = settings.useProfileFallback !== false;
+
+  const populateSoundSelect = (selectEl, activeId) => {
+    selectEl.innerHTML = '';
+    NOTIFICATION_SOUNDS.forEach((s) => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.label;
+      if (s.id === activeId) opt.selected = true;
+      selectEl.appendChild(opt);
+    });
+  };
+  populateSoundSelect($('selectCrawlSound'), settings.crawlNotificationSound || 'anime-wow');
+  populateSoundSelect($('selectNotificationSound'), settings.notificationSound || 'tamatlah-sudah');
+
   updateStep2ConfigSummary(settings);
 
   const refreshQuotaUi = async () => {

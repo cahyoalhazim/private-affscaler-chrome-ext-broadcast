@@ -34,9 +34,9 @@ async function playFallbackChime() {
   }
 }
 
-async function playChime() {
+async function playChime(soundFile = 'src/offscreen/sounds/tamatlah-sudah.mp3') {
   try {
-    const audioUrl = chrome.runtime.getURL('src/offscreen/tamatlah-sudah.mp3');
+    const audioUrl = chrome.runtime.getURL(soundFile);
     const audio = new Audio(audioUrl);
     audio.volume = 0.9;
     await audio.play();
@@ -47,7 +47,7 @@ async function playChime() {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'PLAY_CHIME') {
-    playChime()
+    playChime(message?.payload?.soundFile)
       .then(() => sendResponse({ ok: true }))
       .catch(() => sendResponse({ ok: false }));
     return true;

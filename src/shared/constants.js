@@ -55,10 +55,24 @@ export const MESSAGE_TYPES = {
 
   // Content Script -> Background
   SCRAPE_PROGRESS: 'SCRAPE_PROGRESS',
+  FILTER_SYNC_PROGRESS: 'FILTER_SYNC_PROGRESS',
 
   // Background -> Offscreen
   PLAY_CHIME: 'PLAY_CHIME',
 };
+
+export const NOTIFICATION_SOUNDS = [
+  { id: 'tamatlah-sudah', label: 'Tamatlah Sudah', file: 'src/offscreen/sounds/tamatlah-sudah.mp3' },
+  { id: 'anime-wow', label: 'Anime Wow', file: 'src/offscreen/sounds/anime-wow.mp3' },
+  { id: 'hidup-jokowi', label: 'Hidup Jokowi', file: 'src/offscreen/sounds/hidup-jokowi.mp3' },
+  { id: 'cihuy', label: 'Cihuy', file: 'src/offscreen/sounds/cihuy.mp3' },
+  { id: 'original-fah', label: 'Original Fah', file: 'src/offscreen/sounds/original-fah.mp3' },
+  { id: 'hiihuu', label: 'Hiihuu', file: 'src/offscreen/sounds/hiihuu.mp3' },
+  { id: 'oh-my-god', label: 'Oh My God', file: 'src/offscreen/sounds/oh-my-god.mp3' },
+  { id: 'yo-ndak-tau', label: 'Yo Ndak Tau', file: 'src/offscreen/sounds/yo-ndak-tau.mp3' },
+  { id: 'saya-akan-lawan', label: 'Saya Akan Lawan', file: 'src/offscreen/sounds/saya-akan-lawan.mp3' },
+  { id: 'prabowo-sorry-ye', label: 'Sorry Ye', file: 'src/offscreen/sounds/prabowo-sorry-ye.mp3' },
+];
 
 export const DEFAULT_SETTINGS = {
   maxLimit: 100,
@@ -73,6 +87,8 @@ export const DEFAULT_SETTINGS = {
   maxRetries: 2,
   useProfileFallback: true,
   skipAlreadySent: true,
+  crawlNotificationSound: 'anime-wow',
+  notificationSound: 'tamatlah-sudah',
 };
 
 export const DEFAULT_TEMPLATES = [

@@ -323,6 +323,20 @@
             <span>Fallback Profil Kreator jika <code>creator_id</code> kosong</span>
             <input type="checkbox" id="chkUseProfileFallback" checked />
           </label>
+          <div class="mt-10">
+            <label class="field-label" for="selectCrawlSound">Suara Selesai Crawling (Step 2)</label>
+            <div class="row-gap-6">
+              <select id="selectCrawlSound" class="input"></select>
+              <button type="button" class="btn btn-soft-pill btn-sm" id="btnTestCrawlSound">Test</button>
+            </div>
+          </div>
+          <div class="mt-10">
+            <label class="field-label" for="selectNotificationSound">Suara Selesai Broadcast (Step 3)</label>
+            <div class="row-gap-6">
+              <select id="selectNotificationSound" class="input"></select>
+              <button type="button" class="btn btn-soft-pill btn-sm" id="btnTestSound">Test</button>
+            </div>
+          </div>
           <button type="button" class="btn btn-danger-outline btn-block mt-10" id="btnResetAllData">Reset Semua Data &amp; Riwayat</button>
         </div>
 

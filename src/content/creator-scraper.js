@@ -3,6 +3,16 @@
   window.__AFFSCALER_SCRAPER_LOADED__ = true;
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const yieldFast = () =>
+    new Promise((resolve) => {
+      if (typeof MessageChannel !== 'undefined') {
+        const mc = new MessageChannel();
+        mc.port1.onmessage = () => resolve();
+        mc.port2.postMessage(null);
+      } else {
+        setTimeout(resolve, 0);
+      }
+    });
   const randomBetween = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 
   const interceptedCreators = [];
@@ -82,6 +92,16 @@
       .replace(/^_|_$/g, '');
   }
 
+  function isVisible(el) {
+    if (!el) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
   function stripCountSuffix(label) {
     return normalizeText(label).replace(/\s*\(\d+\)\s*$/, '').trim();
   }
@@ -96,15 +116,38 @@
     );
   }
 
-  function closeOpenPopovers() {
+  function closeOpenPopovers(triggerBtn = null) {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    if (
+      triggerBtn &&
+      (document.querySelector('[role="menu"]') || document.querySelector('[role="listbox"]'))
+    ) {
+      const anyVisible =
+        Array.from(document.querySelectorAll('[role="menu"], [role="listbox"]')).some(isVisible);
+      if (anyVisible) {
+        triggerBtn.click();
+      }
+    }
+    const form = findFilterForm();
+    form?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    document.body?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     document.body?.click();
   }
 
+  async function waitForPopover(timeoutMs = 350) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const hasPopover = Array.from(
+        document.querySelectorAll('[role="menu"], [role="listbox"]')
+      ).some(isVisible);
+      if (hasPopover) return true;
+      await sleep(40);
+    }
+    return false;
+  }
+
   async function extractCascaderFromOpenPopover() {
-    const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
-      (m) => m.offsetParent !== null
-    );
+    const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
     if (menus.length === 0) return null;
 
     const level1Items = Array.from(menus[0].querySelectorAll('[role="menuitem"]'));
@@ -115,11 +158,14 @@
       if (!parentLabel) continue;
       item.scrollIntoView({ block: 'nearest' });
       item.click();
-      await sleep(50);
+      await yieldFast();
+      await yieldFast();
 
-      const updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
-        (m) => m.offsetParent !== null
-      );
+      let updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
+      if (!updatedMenus[1]) {
+        await sleep(80);
+        updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
+      }
       const level2Menu = updatedMenus[1];
       const children = level2Menu
         ? Array.from(level2Menu.querySelectorAll('[role="menuitem"]'))
@@ -151,17 +197,30 @@
     });
 
     const seenTabLabels = new Set();
+    let tabStep = 0;
     for (const tabEl of tabCandidates) {
       const tabLabel = normalizeText(tabEl.textContent);
       if (seenTabLabels.has(tabLabel)) continue;
       seenTabLabels.add(tabLabel);
+      tabStep += 1;
+
+      try {
+        await chrome.runtime.sendMessage({
+          type: 'FILTER_SYNC_PROGRESS',
+          payload: { currentIndex: tabStep, totalTarget: 3, tabLabel },
+        });
+      } catch {
+        // Ignore transient messaging error
+      }
 
       tabEl.click();
-      await sleep(350);
+      await yieldFast();
+      await sleep(150);
 
       const form = findFilterForm();
       const groups = [];
       const triggers = Array.from(form.querySelectorAll('button')).filter((btn) => {
+        if (!isVisible(btn)) return false;
         const txt = normalizeText(btn.textContent);
         return txt && txt !== 'Reset' && !['Kreator', 'Pengikut', 'Performa'].includes(txt);
       });
@@ -171,7 +230,7 @@
         if (!label || label.length > 60) continue;
 
         trigger.click();
-        await sleep(300);
+        await waitForPopover(350);
 
         const cascaderOpts = await extractCascaderFromOpenPopover();
         if (cascaderOpts) {
@@ -181,14 +240,12 @@
             type: 'cascader',
             options: cascaderOpts,
           });
-          closeOpenPopovers();
-          await sleep(150);
+          closeOpenPopovers(trigger);
+          await yieldFast();
           continue;
         }
 
-        const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(
-          (lb) => lb.offsetParent !== null
-        );
+        const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(isVisible);
         if (listbox) {
           const isRadio = Boolean(listbox.querySelector('[role="radio"]'));
           const optEls = Array.from(
@@ -207,8 +264,8 @@
           }
         }
 
-        closeOpenPopovers();
-        await sleep(150);
+        closeOpenPopovers(trigger);
+        await yieldFast();
       }
 
       // Inline quick checkboxes (e.g., Star Creator, Tidak diundang dalam 90 hari terakhir)
@@ -268,9 +325,7 @@
       const parentName = parts[0];
       const childName = parts[1] || null;
 
-      const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
-        (m) => m.offsetParent !== null
-      );
+      const menus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
       if (menus.length === 0) break;
 
       const parentItem = Array.from(menus[0].querySelectorAll('[role="menuitem"]')).find(
@@ -286,9 +341,7 @@
       } else {
         parentItem.click();
         await sleep(260);
-        const updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(
-          (m) => m.offsetParent !== null
-        );
+        const updatedMenus = Array.from(document.querySelectorAll('[role="menu"]')).filter(isVisible);
         const childMenu = updatedMenus[1];
         if (childMenu) {
           const childItem = Array.from(childMenu.querySelectorAll('[role="menuitem"]')).find(
@@ -448,9 +501,7 @@
         if (triggerBtn) {
           triggerBtn.click();
           await sleep(300);
-          const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(
-            (lb) => lb.offsetParent !== null
-          );
+          const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(isVisible);
           if (listbox) {
             for (const targetLabel of targetLabels) {
               const opt = Array.from(

@@ -4,6 +4,7 @@ import {
   CHAT_IM_URL,
   CAMPAIGN_STATUS,
   MESSAGE_TYPES,
+  NOTIFICATION_SOUNDS,
 } from '../shared/constants.js';
 import {
   getCampaignState,
@@ -237,6 +238,9 @@ async function syncDynamicFilters() {
   }
 
   isFilterSyncRunning = true;
+  const syncKeepAlive = setInterval(() => {
+    chrome.runtime.getPlatformInfo().catch(() => {});
+  }, 10000);
   activeFilterSyncPromise = (async () => {
     let targetTab = null;
     const prevState = await getCampaignState();
@@ -299,6 +303,7 @@ async function syncDynamicFilters() {
       await saveFilterSchema(response.schema);
       return response.schema;
     } finally {
+      clearInterval(syncKeepAlive);
       if (targetTab?.id) {
         try {
           await chrome.tabs.remove(targetTab.id);
@@ -342,8 +347,15 @@ async function maybeAutoSyncFilters() {
   }
 }
 
-async function playCompletionChime() {
+async function playCompletionChime(stage = 'broadcast') {
   try {
+    const settings = await getSettings();
+    const selectedId =
+      stage === 'crawl'
+        ? settings.crawlNotificationSound || 'anime-wow'
+        : settings.notificationSound || 'tamatlah-sudah';
+    const soundObj =
+      NOTIFICATION_SOUNDS.find((s) => s.id === selectedId) || NOTIFICATION_SOUNDS[0];
     const offscreenUrl = chrome.runtime.getURL('src/offscreen/offscreen.html');
     const existingContexts = await chrome.runtime.getContexts({
       contextTypes: ['OFFSCREEN_DOCUMENT'],
@@ -358,7 +370,10 @@ async function playCompletionChime() {
       });
     }
 
-    await chrome.runtime.sendMessage({ type: MESSAGE_TYPES.PLAY_CHIME });
+    await chrome.runtime.sendMessage({
+      type: MESSAGE_TYPES.PLAY_CHIME,
+      payload: { soundFile: soundObj.file },
+    });
   } catch (err) {
     console.warn('Gagal memutar chime notifikasi:', err);
   }
@@ -892,7 +907,7 @@ async function scrapePreview(payload) {
 
     await chrome.action.setBadgeText({ text: String(uniqueCreators.length) });
     await chrome.action.setBadgeBackgroundColor({ color: '#12b749' });
-    await playCompletionChime();
+    await playCompletionChime('crawl');
 
     return updatedState;
   } catch (err) {
@@ -1170,6 +1185,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (state.status === CAMPAIGN_STATUS.SCRAPING) {
           state.activity = `Memindai daftar kreator (${payload?.count || 0} / ${state.maxLimit})...`;
           state.totalTarget = payload?.count || 0;
+          await saveCampaignState(state);
+          await updateWorkerOverlay(state.workerTabId, state);
+        }
+        sendResponse({ success: true });
+        break;
+      }
+
+      case MESSAGE_TYPES.FILTER_SYNC_PROGRESS: {
+        const state = await getCampaignState();
+        if (state.status === CAMPAIGN_STATUS.SYNCING_FILTERS) {
+          state.currentIndex = payload?.currentIndex || state.currentIndex;
+          state.totalTarget = payload?.totalTarget || 3;
+          state.activity = `Menyinkronkan tab filter ${payload?.tabLabel || ''} (${state.currentIndex}/${state.totalTarget})...`;
           await saveCampaignState(state);
           await updateWorkerOverlay(state.workerTabId, state);
         }
